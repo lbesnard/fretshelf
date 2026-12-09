@@ -1,0 +1,133 @@
+"""Probing, chapters and conversion to something browsers can play.
+
+The library is read-only, so converted files go to the cache folder.
+"""
+
+import json
+import queue
+import subprocess
+import threading
+from pathlib import Path
+
+_DIRECT_AUDIO = {".mp3", ".m4a", ".ogg", ".wav", ".flac", ".aac"}
+_MP4_FAMILY = {".mp4", ".m4v", ".mov"}
+
+
+def probe(path: Path) -> dict:
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-print_format", "json",
+         "-show_format", "-show_streams", "-show_chapters", str(path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    if result.returncode != 0:
+        return {}
+    return json.loads(result.stdout or "{}")
+
+
+def chapters_from_probe(info: dict) -> list[dict]:
+    return [
+        {
+            "start": float(c.get("start_time", 0)),
+            "title": c.get("tags", {}).get("title") or f"Chapter {n}",
+        }
+        for n, c in enumerate(info.get("chapters", []), start=1)
+    ]
+
+
+def _codecs(info: dict) -> tuple[str | None, str | None, str | None]:
+    video = audio = pix = None
+    for stream in info.get("streams", []):
+        if stream.get("codec_type") == "video" and video is None:
+            if not stream.get("disposition", {}).get("attached_pic"):
+                video, pix = stream.get("codec_name"), stream.get("pix_fmt")
+        elif stream.get("codec_type") == "audio" and audio is None:
+            audio = stream.get("codec_name")
+    return video, audio, pix
+
+
+def plan(path: Path, kind: str, info: dict | None = None) -> str:
+    """'direct' (serve as is), 'remux' (fast, lossless), 'transcode' (slow),
+    or 'manual' (DVDs: converted once by the user with `fretshelf convert-dvds`)."""
+    suffix = path.suffix.lower()
+    if kind == "dvd":
+        return "manual"
+    if kind == "audio":
+        return "direct" if suffix in _DIRECT_AUDIO else "transcode"
+    if kind != "video":
+        return "direct"
+    video, audio, pix = _codecs(info if info is not None else probe(path))
+    video_ok = video == "h264" and pix in ("yuv420p", "yuvj420p")
+    audio_ok = audio in (None, "aac", "mp3")
+    if suffix == ".webm":
+        return "direct"
+    if video_ok and audio_ok:
+        return "direct" if suffix in _MP4_FAMILY else "remux"
+    return "transcode"
+
+
+def ffmpeg_command(source: Path, kind: str, mode: str, target: Path) -> list[str]:
+    base = ["ffmpeg", "-nostdin", "-y", "-v", "error"]
+    if kind == "audio":
+        return base + ["-i", str(source), "-vn", "-c:a", "aac", "-b:a", "192k", "-f", "mp4", str(target)]
+    inputs = ["-i", str(source)]
+    maps = ["-map", "0:v:0", "-map", "0:a:0?", "-map_chapters", "0"]
+    if mode == "remux":
+        codec = ["-c", "copy"]
+    else:
+        deinterlace = "yadif=deint=interlaced,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        codec = ["-vf", deinterlace, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k"]
+    return base + inputs + maps + codec + ["-movflags", "+faststart", "-f", "mp4", str(target)]
+
+
+class Converter:
+    """One background conversion at a time, so a small server stays usable."""
+
+    def __init__(self, cache: Path):
+        self.cache = cache
+        self._jobs: queue.Queue = queue.Queue()
+        self._state: dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self._worker: threading.Thread | None = None
+
+    def target(self, item_id: str) -> Path:
+        return self.cache / f"{item_id}.mp4"
+
+    def status(self, item_id: str) -> dict:
+        if self.target(item_id).exists():
+            return {"state": "ready"}
+        with self._lock:
+            return dict(self._state.get(item_id, {"state": "needed"}))
+
+    def request(self, item_id: str, source: Path, kind: str, mode: str) -> dict:
+        with self._lock:
+            current = self._state.get(item_id, {}).get("state")
+            if current not in ("queued", "running") and not self.target(item_id).exists():
+                self._state[item_id] = {"state": "queued"}
+                self._jobs.put((item_id, source, kind, mode))
+                if self._worker is None:
+                    self._worker = threading.Thread(target=self._run, daemon=True)
+                    self._worker.start()
+        return self.status(item_id)
+
+    def _set(self, item_id, **state):
+        with self._lock:
+            self._state[item_id] = state
+
+    def _run(self):
+        while True:
+            item_id, source, kind, mode = self._jobs.get()
+            self._set(item_id, state="running")
+            partial = self.cache / f"{item_id}.part"
+            try:
+                self.cache.mkdir(parents=True, exist_ok=True)
+                result = subprocess.run(
+                    ffmpeg_command(source, kind, mode, partial), capture_output=True, text=True
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(result.stderr.strip()[-500:] or "ffmpeg failed")
+                partial.replace(self.target(item_id))
+                self._set(item_id, state="ready")
+            except Exception as error:  # report to the user, keep the worker alive
+                partial.unlink(missing_ok=True)
+                self._set(item_id, state="failed", error=str(error))

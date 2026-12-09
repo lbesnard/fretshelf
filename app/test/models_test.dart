@@ -1,0 +1,64 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:fretshelf/models.dart';
+
+LessonSummary lesson(String id,
+        {String artist = '', bool favourite = false, int? lastOpened}) =>
+    LessonSummary(
+      id: id,
+      title: 'Title $id',
+      artist: artist,
+      category: 'Jazz',
+      kinds: const ['pdf'],
+      favourite: favourite,
+      lastOpened: lastOpened,
+    );
+
+void main() {
+  final lessons = [
+    lesson('a', artist: 'Stefan Grossman', lastOpened: 1),
+    lesson('b', favourite: true, lastOpened: 2),
+    lesson('c'),
+  ];
+  List<String> ids(List<LessonSummary> l) => [for (final x in l) x.id];
+
+  test('search matches every word in any order', () {
+    expect(ids(filterLessons(lessons, query: 'grossman stefan')), ['a']);
+  });
+
+  test('favourites, recent and downloaded filters', () {
+    expect(
+        ids(filterLessons(lessons, filter: LibraryFilter.favourites)), ['b']);
+    expect(
+        ids(filterLessons(lessons, filter: LibraryFilter.recent)), ['b', 'a']);
+    expect(
+        ids(filterLessons(lessons,
+            filter: LibraryFilter.downloaded, downloaded: {'c'})),
+        ['c']);
+  });
+
+  test('PDFs come before cover scans', () {
+    final parsed = Lesson.fromJson({
+      'id': 'x',
+      'title': 't',
+      'items': [
+        {'id': '1', 'path': 'a.jpg', 'kind': 'image', 'title': 'a'},
+        {'id': '2', 'path': 'b.pdf', 'kind': 'pdf', 'title': 'b'},
+      ],
+    });
+    expect([for (final i in parsed.documents) i.id], ['2', '1']);
+  });
+
+  test('server address gets a sensible scheme', () {
+    expect(normaliseServerUrl('guitar.example.com/'),
+        'https://guitar.example.com');
+    expect(normaliseServerUrl('192.168.1.10:8085'), 'http://192.168.1.10:8085');
+    expect(normaliseServerUrl('nas:8085'), 'http://nas:8085');
+    expect(normaliseServerUrl('http://guitar.example.com'),
+        'http://guitar.example.com');
+  });
+
+  test('formatTime', () {
+    expect(formatTime(const Duration(seconds: 65)), '01:05');
+    expect(formatTime(const Duration(hours: 1, seconds: 5)), '1:00:05');
+  });
+}

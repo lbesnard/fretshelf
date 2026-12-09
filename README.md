@@ -1,0 +1,75 @@
+# FretShelf
+
+A self-hosted home for the guitar lessons you own: videos, audio, PDF tabs.
+Web app and Android app, with offline downloads.
+
+- Video and PDF side by side, top and bottom, or one at a time, without losing
+  your place in either (press `S` to flip)
+- Chapters from the file, plus your own; A–B looping; slow-down
+- Favourites, resume where you left off, per user
+- Reads your folders as they are, from a **read-only** mount
+  ([how](docs/LIBRARY.md))
+
+## Run it
+
+```bash
+cp docker-compose.example.yml docker-compose.yml
+# edit the library path and the admin password
+mkdir -p data cache          # must be writable by user 1000
+docker compose up -d --build # add `build: .` in the file until a release exists
+```
+
+Open <http://localhost:8085>.
+
+Add more users (or reset a password):
+
+```bash
+docker compose exec fretshelf fretshelf user alice
+```
+
+## Android
+
+Install the APK from the Releases page, enter your server address and log in.
+A domain such as `guitar.example.com` uses https; an IP such as
+`192.168.1.10:8085` uses plain http. The web app needs no address. Tap the download icon on a lesson to keep
+it offline.
+
+## Behind Traefik
+
+Set `FRETSHELF_BEHIND_PROXY=1` and use the labels in
+`docker-compose.example.yml`.
+
+## Upgrades
+
+Accounts, logins, favourites, progress and chapters live in `./data`. Keep that
+folder and they carry over to new versions.
+
+## Develop
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev]'
+pytest
+
+FRETSHELF_LIBRARY=~/Music/guitar FRETSHELF_DATA=./data FRETSHELF_CACHE=./cache fretshelf serve
+
+cd app && flutter test && flutter run -d chrome \
+  --dart-define=FRETSHELF_SERVER=http://localhost:8085
+# (start the server with FRETSHELF_CORS_ORIGIN=* for this)
+```
+
+## Releases
+
+Run the **Release** workflow on GitHub and pick patch / minor / major. It tests,
+bumps the version, publishes the Docker image to GHCR and attaches a signed APK.
+
+Create the signing key once and keep a backup — Android only updates an app
+signed with the same key:
+
+```bash
+keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias fretshelf
+base64 -w0 release.jks | gh secret set ANDROID_KEYSTORE_FILE
+gh secret set KEYSTORE_PASSWORD
+gh secret set KEY_PASSWORD
+gh secret set KEY_ALIAS --body fretshelf
+```

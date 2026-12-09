@@ -1,0 +1,192 @@
+class LessonSummary {
+  LessonSummary({
+    required this.id,
+    required this.title,
+    required this.artist,
+    required this.category,
+    required this.kinds,
+    required this.favourite,
+    this.lastOpened,
+  });
+
+  final String id;
+  final String title;
+  final String artist;
+  final String category;
+  final List<String> kinds;
+  bool favourite;
+  final int? lastOpened;
+
+  factory LessonSummary.fromJson(Map<String, dynamic> json) => LessonSummary(
+        id: json['id'] as String,
+        title: json['title'] as String,
+        artist: json['artist'] as String? ?? '',
+        category: json['category'] as String? ?? '',
+        kinds: List<String>.from(json['kinds'] as List? ?? const []),
+        favourite: json['favourite'] as bool? ?? false,
+        lastOpened: json['last_opened'] as int?,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'artist': artist,
+        'category': category,
+        'kinds': kinds,
+        'favourite': favourite,
+        'last_opened': lastOpened,
+      };
+}
+
+class LessonItem {
+  LessonItem({
+    required this.id,
+    required this.path,
+    required this.kind,
+    required this.title,
+    required this.section,
+    this.progress,
+  });
+
+  final String id;
+  final String path;
+  final String kind;
+  final String title;
+  final String section;
+
+  /// Seconds for media, page number for PDFs.
+  double? progress;
+
+  bool get isMedia => kind == 'video' || kind == 'audio' || kind == 'dvd';
+  bool get isDocument => kind == 'pdf' || kind == 'image';
+
+  String get label => section.isEmpty ? title : '$section · $title';
+
+  factory LessonItem.fromJson(Map<String, dynamic> json) => LessonItem(
+        id: json['id'] as String,
+        path: json['path'] as String,
+        kind: json['kind'] as String,
+        title: json['title'] as String,
+        section: json['section'] as String? ?? '',
+        progress: (json['progress'] as num?)?.toDouble(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'path': path,
+        'kind': kind,
+        'title': title,
+        'section': section,
+        'progress': progress,
+      };
+}
+
+class Lesson {
+  Lesson({
+    required this.id,
+    required this.title,
+    required this.artist,
+    required this.items,
+    required this.favourite,
+  });
+
+  final String id;
+  final String title;
+  final String artist;
+  final List<LessonItem> items;
+  bool favourite;
+
+  List<LessonItem> get media => items.where((i) => i.isMedia).toList();
+  List<LessonItem> get documents {
+    final docs = items.where((i) => i.isDocument).toList();
+    // Tab booklets first, cover scans after.
+    return [
+      ...docs.where((i) => i.kind == 'pdf'),
+      ...docs.where((i) => i.kind == 'image'),
+    ];
+  }
+
+  List<LessonItem> get others =>
+      items.where((i) => !i.isMedia && !i.isDocument).toList();
+
+  factory Lesson.fromJson(Map<String, dynamic> json) => Lesson(
+        id: json['id'] as String,
+        title: json['title'] as String,
+        artist: json['artist'] as String? ?? '',
+        favourite: json['favourite'] as bool? ?? false,
+        items: [
+          for (final item in json['items'] as List)
+            LessonItem.fromJson(item as Map<String, dynamic>),
+        ],
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'artist': artist,
+        'favourite': favourite,
+        'items': [for (final item in items) item.toJson()],
+      };
+}
+
+class Chapter {
+  Chapter({required this.start, required this.title, this.bookmarkId});
+
+  final double start;
+  final String title;
+
+  /// Set when the user added it, so it can be removed.
+  final int? bookmarkId;
+
+  factory Chapter.fromJson(Map<String, dynamic> json) => Chapter(
+        start: (json['start'] as num).toDouble(),
+        title: json['title'] as String,
+        bookmarkId: json['id'] as int?,
+      );
+}
+
+enum LibraryFilter { all, favourites, recent, downloaded }
+
+List<LessonSummary> filterLessons(
+  List<LessonSummary> lessons, {
+  String query = '',
+  String? category,
+  LibraryFilter filter = LibraryFilter.all,
+  Set<String> downloaded = const {},
+}) {
+  final words = query.toLowerCase().split(RegExp(r'\s+'))
+    ..removeWhere((w) => w.isEmpty);
+  final result = lessons.where((l) {
+    if (category != null && l.category != category) return false;
+    if (filter == LibraryFilter.favourites && !l.favourite) return false;
+    if (filter == LibraryFilter.recent && l.lastOpened == null) return false;
+    if (filter == LibraryFilter.downloaded && !downloaded.contains(l.id)) {
+      return false;
+    }
+    final text = '${l.artist} ${l.title} ${l.category}'.toLowerCase();
+    return words.every(text.contains);
+  }).toList();
+  if (filter == LibraryFilter.recent) {
+    result.sort((a, b) => b.lastOpened!.compareTo(a.lastOpened!));
+  }
+  return result;
+}
+
+/// Completes what the user typed as the server address. A domain name gets
+/// https; an IP address or local host name gets http.
+String normaliseServerUrl(String input) {
+  final url = input.trim().replaceAll(RegExp(r'/+$'), '');
+  if (url.isEmpty || url.contains('://')) return url;
+  final host = Uri.tryParse('http://$url')?.host ?? '';
+  final local = RegExp(r'^\d+\.\d+\.\d+\.\d+$').hasMatch(host) ||
+      !host.contains('.') ||
+      host.endsWith('.local') ||
+      host.endsWith('.lan');
+  return '${local ? 'http' : 'https'}://$url';
+}
+
+String formatTime(Duration d) {
+  final minutes = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final seconds = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return d.inHours > 0 ? '${d.inHours}:$minutes:$seconds' : '$minutes:$seconds';
+}

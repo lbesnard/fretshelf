@@ -1,0 +1,332 @@
+"""HTTP API, and static hosting of the Flutter web app."""
+
+import functools
+import os
+import threading
+import time
+from pathlib import Path
+
+from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
+from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from . import __version__, auth, media
+from .config import Config
+from .db import Database
+from .library import LibraryUnavailable, rescan
+from .scanner import RULES
+
+COOKIE = "fretshelf_token"
+MAX_FAILURES = 10
+FAILURE_WINDOW = 300
+
+
+def create_app(config: Config) -> Flask:
+    app = Flask(__name__, static_folder=None)
+    # Behind Traefik: take the real client address and https from its headers.
+    if os.environ.get("FRETSHELF_BEHIND_PROXY") == "1":
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    db = Database(config.data / "fretshelf.db")
+    converter = media.Converter(config.cache)
+    scan_lock = threading.Lock()
+    failures: dict[str, list[float]] = {}
+    probes: dict[tuple, dict] = {}
+    app.extensions["fretshelf_db"] = db
+
+    def body() -> dict:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            abort(400, "Expected a JSON object")
+        return data
+
+    def number(value) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 1e9:
+            abort(400, "Expected a positive number")
+        return float(value)
+
+    def token_from_request() -> str:
+        header = request.headers.get("Authorization", "")
+        if header.startswith("Bearer "):
+            return header[7:]
+        # <video> tags cannot send headers, so media GETs may use the cookie or ?token=.
+        if request.method == "GET":
+            return request.args.get("token") or request.cookies.get(COOKIE, "")
+        return ""
+
+    def logged_in(admin=False):
+        def decorate(view):
+            @functools.wraps(view)
+            def wrapped(*args, **kwargs):
+                user = auth.user_for_token(db, token_from_request())
+                if not user:
+                    abort(401, "Please log in")
+                if admin and not user["is_admin"]:
+                    abort(403, "Admin only")
+                g.user = user
+                return view(*args, **kwargs)
+            return wrapped
+        return decorate
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        return jsonify(error=error.description), error.code
+
+    @app.after_request
+    def cors(response):
+        # Lets `flutter run -d chrome` talk to the API during development.
+        origin = os.environ.get("FRETSHELF_CORS_ORIGIN")
+        if origin:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE"
+        return response
+
+    @app.get("/api/health")
+    def health():
+        return jsonify(status="ok", version=__version__)
+
+    # ── accounts ────────────────────────────────────────────────────────────
+    @app.post("/api/login")
+    def login():
+        data = body()
+        who = request.remote_addr or "?"
+        recent = [t for t in failures.get(who, []) if t > time.time() - FAILURE_WINDOW]
+        if len(recent) >= MAX_FAILURES:
+            abort(429, "Too many failed logins, wait a few minutes")
+        remember = bool(data.get("remember"))
+        token = auth.login(db, str(data.get("username", "")), str(data.get("password", "")), remember)
+        if not token:
+            failures[who] = recent + [time.time()]
+            abort(401, "Wrong username or password")
+        failures.pop(who, None)
+        user = auth.user_for_token(db, token)
+        response = jsonify(token=token, username=user["username"], is_admin=bool(user["is_admin"]))
+        response.set_cookie(
+            COOKIE, token, httponly=True, samesite="Lax", secure=request.is_secure,
+            max_age=auth.REMEMBER_SECONDS if remember else None,
+        )
+        return response
+
+    @app.post("/api/logout")
+    @logged_in()
+    def logout():
+        auth.logout(db, token_from_request())
+        response = jsonify(ok=True)
+        response.delete_cookie(COOKIE)
+        return response
+
+    @app.get("/api/me")
+    @logged_in()
+    def me():
+        return jsonify(username=g.user["username"], is_admin=bool(g.user["is_admin"]))
+
+    # ── library ─────────────────────────────────────────────────────────────
+    @app.get("/api/lessons")
+    @logged_in()
+    def lessons():
+        rows = db.query(
+            """
+            SELECT l.*, f.lesson_id IS NOT NULL AS favourite,
+                   (SELECT group_concat(DISTINCT kind) FROM items i WHERE i.lesson_id = l.id) AS kinds,
+                   (SELECT max(updated_at) FROM progress p
+                     WHERE p.lesson_id = l.id AND p.user_id = ?) AS last_opened
+            FROM lessons l
+            LEFT JOIN favourites f ON f.lesson_id = l.id AND f.user_id = ?
+            ORDER BY l.category COLLATE NOCASE, l.artist COLLATE NOCASE, l.title COLLATE NOCASE
+            """,
+            g.user["id"], g.user["id"],
+        )
+        for row in rows:
+            row["favourite"] = bool(row["favourite"])
+            row["kinds"] = sorted((row["kinds"] or "").split(","))
+        return jsonify(rows)
+
+    @app.get("/api/lessons/<lesson_id>")
+    @logged_in()
+    def lesson(lesson_id):
+        row = db.one("SELECT * FROM lessons WHERE id = ?", lesson_id)
+        if not row:
+            abort(404, "Lesson not found")
+        row["favourite"] = bool(
+            db.one("SELECT 1 FROM favourites WHERE user_id = ? AND lesson_id = ?", g.user["id"], lesson_id)
+        )
+        row["items"] = db.query(
+            """
+            SELECT i.id, i.path, i.kind, i.title, i.section, p.position AS progress
+            FROM items i LEFT JOIN progress p ON p.item_id = i.id AND p.user_id = ?
+            WHERE i.lesson_id = ? ORDER BY i.position
+            """,
+            g.user["id"], lesson_id,
+        )
+        return jsonify(row)
+
+    @app.route("/api/favourites/<lesson_id>", methods=["PUT", "DELETE"])
+    @logged_in()
+    def favourite(lesson_id):
+        if request.method == "PUT":
+            if not db.one("SELECT 1 FROM lessons WHERE id = ?", lesson_id):
+                abort(404, "Lesson not found")
+            db.execute("INSERT OR IGNORE INTO favourites VALUES (?,?)", g.user["id"], lesson_id)
+        else:
+            db.execute("DELETE FROM favourites WHERE user_id = ? AND lesson_id = ?", g.user["id"], lesson_id)
+        return jsonify(favourite=request.method == "PUT")
+
+    # ── media ───────────────────────────────────────────────────────────────
+    def find_item(item_id) -> tuple[dict, Path]:
+        item = db.one("SELECT * FROM items WHERE id = ? LIMIT 1", item_id)
+        if not item:
+            abort(404, "File not found")
+        root = config.library.resolve()
+        path = (root / item["path"]).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            abort(404, "File not found")
+        return item, path
+
+    def probe_cached(path: Path) -> dict:
+        key = (str(path), path.stat().st_mtime)
+        if key not in probes:
+            probes[key] = media.probe(path)
+        return probes[key]
+
+    def playback(item, path) -> tuple[str, dict]:
+        """(mode, status) for an item."""
+        info = probe_cached(path) if item["kind"] == "video" else {}
+        mode = media.plan(path, item["kind"], info)
+        if mode in ("direct", "manual"):
+            status = {"state": "ready" if mode == "direct" else "manual"}
+        else:
+            status = converter.status(item["id"])
+        return mode, status
+
+    @app.get("/api/items/<item_id>")
+    @logged_in()
+    def item_info(item_id):
+        item, path = find_item(item_id)
+        mode, status = playback(item, path)
+        chapters = []
+        if item["kind"] in ("video", "audio"):
+            chapters = media.chapters_from_probe(probe_cached(path))
+        bookmarks = db.query(
+            "SELECT id, start, title FROM bookmarks WHERE user_id = ? AND item_id = ? ORDER BY start",
+            g.user["id"], item_id,
+        )
+        return jsonify(mode=mode, status=status, chapters=chapters, bookmarks=bookmarks)
+
+    @app.post("/api/items/<item_id>/prepare")
+    @logged_in()
+    def prepare(item_id):
+        item, path = find_item(item_id)
+        mode, status = playback(item, path)
+        if mode not in ("direct", "manual"):
+            status = converter.request(item_id, path, item["kind"], mode)
+        return jsonify(status)
+
+    @app.get("/api/items/<item_id>/file")
+    @logged_in()
+    def item_file(item_id):
+        item, path = find_item(item_id)
+        mode, status = playback(item, path)
+        if mode == "manual":
+            abort(409, "Convert this DVD with: fretshelf convert-dvds")
+        if mode != "direct":
+            if status["state"] != "ready":
+                abort(409, "This file needs converting first")
+            path = converter.target(item_id)
+        mimetype = None
+        if item["kind"] in ("video", "dvd") and path.suffix.lower() in (".mp4", ".m4v", ".mov"):
+            mimetype = "video/mp4"
+        return send_file(
+            path, mimetype=mimetype, conditional=True,
+            as_attachment="download" in request.args, download_name=path.name,
+        )
+
+    @app.put("/api/items/<item_id>/progress")
+    @logged_in()
+    def save_progress(item_id):
+        position = number(body().get("position"))
+        item, _ = find_item(item_id)
+        db.execute(
+            "INSERT OR REPLACE INTO progress VALUES (?,?,?,?,?)",
+            g.user["id"], item_id, item["lesson_id"], position, int(time.time()),
+        )
+        return jsonify(ok=True)
+
+    @app.post("/api/items/<item_id>/bookmarks")
+    @logged_in()
+    def add_bookmark(item_id):
+        data = body()
+        start = number(data.get("start"))
+        title = str(data.get("title", "")).strip()[:200] or "Bookmark"
+        find_item(item_id)
+        new_id = db.execute(
+            "INSERT INTO bookmarks (user_id, item_id, start, title) VALUES (?,?,?,?)",
+            g.user["id"], item_id, start, title,
+        )
+        return jsonify(id=new_id, start=start, title=title), 201
+
+    @app.delete("/api/bookmarks/<int:bookmark_id>")
+    @logged_in()
+    def delete_bookmark(bookmark_id):
+        db.execute("DELETE FROM bookmarks WHERE id = ? AND user_id = ?", bookmark_id, g.user["id"])
+        return jsonify(ok=True)
+
+    # ── organising (admin) ──────────────────────────────────────────────────
+    def do_rescan():
+        if not scan_lock.acquire(blocking=False):
+            abort(409, "A scan is already running")
+        try:
+            return rescan(config, db)
+        except LibraryUnavailable as error:
+            abort(503, str(error))
+        finally:
+            scan_lock.release()
+
+    @app.post("/api/scan")
+    @logged_in(admin=True)
+    def scan():
+        return jsonify(lessons=do_rescan())
+
+    @app.get("/api/folders")
+    @logged_in(admin=True)
+    def folders():
+        root = config.library.resolve()
+        here = (root / request.args.get("path", "")).resolve()
+        if not here.is_relative_to(root) or not here.is_dir():
+            abort(404, "Folder not found")
+        rules = {r["path"]: r["rule"] for r in db.query("SELECT * FROM folder_rules")}
+        lesson_paths = {r["path"] for r in db.query("SELECT path FROM lessons")}
+        children = []
+        for child in sorted(here.iterdir(), key=lambda p: p.name.lower()):
+            if child.is_dir() and not child.name.startswith("."):
+                rel = child.relative_to(root).as_posix()
+                children.append(
+                    {"name": child.name, "path": rel, "rule": rules.get(rel), "is_lesson": rel in lesson_paths}
+                )
+        return jsonify(children)
+
+    @app.put("/api/folders/rule")
+    @logged_in(admin=True)
+    def set_rule():
+        data = body()
+        path, rule = str(data.get("path", "")).strip("/"), data.get("rule")
+        if not path or (rule is not None and rule not in RULES):
+            abort(400, f"Need a path, and a rule of {', '.join(RULES)} or null")
+        if rule is None:
+            db.execute("DELETE FROM folder_rules WHERE path = ?", path)
+        else:
+            db.execute("INSERT OR REPLACE INTO folder_rules VALUES (?,?)", path, rule)
+        return jsonify(lessons=do_rescan())
+
+    # ── web app ─────────────────────────────────────────────────────────────
+    @app.get("/")
+    @app.get("/<path:name>")
+    def web(name="index.html"):
+        if name.startswith("api/"):
+            abort(404, "Not found")
+        if not config.web or not config.web.is_dir():
+            abort(404, "Web app not built")
+        if not (config.web / name).is_file():
+            name = "index.html"
+        return send_from_directory(config.web.resolve(), name)
+
+    return app

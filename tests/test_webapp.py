@@ -1,0 +1,163 @@
+import shutil
+import subprocess
+import time
+
+import pytest
+
+from fretshelf import auth
+from fretshelf.config import Config
+from fretshelf.library import LibraryUnavailable, rescan
+from fretshelf.webapp import create_app
+
+PASSWORD = "correct horse"
+
+
+@pytest.fixture
+def config(tmp_path):
+    library = tmp_path / "library"
+    (library / "SG" / "Artist - Tune").mkdir(parents=True)
+    (library / "SG" / "Artist - Tune" / "tab.pdf").write_bytes(b"%PDF-1.4 test")
+    (library / "SG" / "Artist - Tune" / "song.mp3").write_bytes(b"0123456789")
+    return Config(library=library, data=tmp_path / "data", cache=tmp_path / "cache")
+
+
+@pytest.fixture
+def app(config):
+    app = create_app(config)
+    db = app.extensions["fretshelf_db"]
+    auth.set_user(db, "admin", PASSWORD, admin=True)
+    auth.set_user(db, "kid", PASSWORD)
+    rescan(config, db)
+    return app
+
+
+def login(app, name="admin", remember=True):
+    client = app.test_client()
+    response = client.post("/api/login", json={"username": name, "password": PASSWORD, "remember": remember})
+    assert response.status_code == 200
+    return client, {"Authorization": f"Bearer {response.get_json()['token']}"}
+
+
+def first_lesson(client, headers):
+    lesson_id = client.get("/api/lessons", headers=headers).get_json()[0]["id"]
+    return client.get(f"/api/lessons/{lesson_id}", headers=headers).get_json()
+
+
+def test_login_required(app):
+    assert app.test_client().get("/api/lessons").status_code == 401
+
+
+def test_wrong_password_then_rate_limit(app):
+    client = app.test_client()
+    codes = [client.post("/api/login", json={"username": "admin", "password": "nope"}).status_code
+             for _ in range(11)]
+    assert codes == [401] * 10 + [429]
+
+
+def test_session_survives_restart(app, config):
+    _, headers = login(app)
+    restarted = create_app(config).test_client()
+    assert restarted.get("/api/me", headers=headers).status_code == 200
+
+
+def test_logout_revokes_token(app):
+    client, headers = login(app)
+    client.post("/api/logout", headers=headers)
+    assert client.get("/api/me", headers=headers).status_code == 401
+
+
+def test_favourite_is_per_user_and_survives_rescan(app, config):
+    client, headers = login(app)
+    lesson = first_lesson(client, headers)
+    assert client.put(f"/api/favourites/{lesson['id']}", headers=headers).status_code == 200
+    rescan(config, app.extensions["fretshelf_db"])
+    assert first_lesson(client, headers)["favourite"] is True
+    other, other_headers = login(app, "kid")
+    assert first_lesson(other, other_headers)["favourite"] is False
+
+
+def test_unmounted_library_keeps_the_index(app, config):
+    shutil.rmtree(config.library / "SG")
+    with pytest.raises(LibraryUnavailable):
+        rescan(config, app.extensions["fretshelf_db"])
+    client, headers = login(app)
+    assert len(client.get("/api/lessons", headers=headers).get_json()) == 1
+
+
+def test_file_download_supports_seeking(app):
+    client, headers = login(app)
+    song = next(i for i in first_lesson(client, headers)["items"] if i["kind"] == "audio")
+    response = client.get(f"/api/items/{song['id']}/file", headers={**headers, "Range": "bytes=2-5"})
+    assert (response.status_code, response.data) == (206, b"2345")
+
+
+def test_symlink_out_of_library_is_refused(app, config, tmp_path):
+    secret = tmp_path / "secret.pdf"
+    secret.write_bytes(b"private")
+    (config.library / "SG" / "Artist - Tune" / "leak.pdf").symlink_to(secret)
+    rescan(config, app.extensions["fretshelf_db"])
+    client, headers = login(app)
+    leak = next(i for i in first_lesson(client, headers)["items"] if i["title"] == "leak")
+    assert client.get(f"/api/items/{leak['id']}/file", headers=headers).status_code == 404
+
+
+def test_progress_and_bookmarks(app):
+    client, headers = login(app)
+    item = first_lesson(client, headers)["items"][0]
+    url = f"/api/items/{item['id']}"
+    assert client.put(f"{url}/progress", json={"position": 12}, headers=headers).status_code == 200
+    assert client.put(f"{url}/progress", json={"position": "x"}, headers=headers).status_code == 400
+    assert first_lesson(client, headers)["items"][0]["progress"] == 12
+    created = client.post(f"{url}/bookmarks", json={"start": 3, "title": "Turnaround"}, headers=headers)
+    assert created.status_code == 201
+    client.delete(f"/api/bookmarks/{created.get_json()['id']}", headers=headers)
+
+
+def test_https_behind_proxy_gives_secure_cookie(config, monkeypatch):
+    monkeypatch.setenv("FRETSHELF_BEHIND_PROXY", "1")
+    app = create_app(config)
+    auth.set_user(app.extensions["fretshelf_db"], "admin", PASSWORD)
+    response = app.test_client().post(
+        "/api/login", json={"username": "admin", "password": PASSWORD},
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    assert "Secure" in response.headers["Set-Cookie"]
+
+
+def test_only_admin_can_organise(app):
+    client, headers = login(app, "kid")
+    assert client.post("/api/scan", headers=headers).status_code == 403
+
+
+def test_folder_rule_rescans(app):
+    client, headers = login(app)
+    response = client.put("/api/folders/rule", json={"path": "SG/Artist - Tune", "rule": "ignore"}, headers=headers)
+    assert response.get_json() == {"lessons": 0}
+
+
+def test_folder_listing_cannot_escape(app):
+    client, headers = login(app)
+    assert client.get("/api/folders?path=../..", headers=headers).status_code == 404
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_avi_is_converted_with_chapters_available(app, config):
+    video = config.library / "SG" / "Artist - Tune" / "clip.avi"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=10",
+         "-c:v", "mpeg4", str(video)], check=True,
+    )
+    rescan(config, app.extensions["fretshelf_db"])
+    client, headers = login(app)
+    clip = next(i for i in first_lesson(client, headers)["items"] if i["title"] == "clip")
+    url = f"/api/items/{clip['id']}"
+    assert client.get(url, headers=headers).get_json()["mode"] == "transcode"
+    assert client.get(f"{url}/file", headers=headers).status_code == 409
+    client.post(f"{url}/prepare", headers=headers)
+    for _ in range(100):
+        status = client.get(url, headers=headers).get_json()["status"]
+        if status["state"] in ("ready", "failed"):
+            break
+        time.sleep(0.1)
+    assert status == {"state": "ready"}
+    assert client.get(f"{url}/file", headers=headers).status_code == 200
