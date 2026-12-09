@@ -1,5 +1,5 @@
 # ── Stage 1: build the Flutter web app ───────────────────────────────────────
-FROM ghcr.io/cirruslabs/flutter:stable AS web
+FROM ghcr.io/cirruslabs/flutter:3.44.0 AS web
 WORKDIR /src
 COPY app/pubspec.yaml app/pubspec.lock* ./
 RUN flutter pub get
