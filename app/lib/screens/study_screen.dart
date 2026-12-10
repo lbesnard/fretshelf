@@ -8,6 +8,7 @@ import '../models.dart';
 import '../offline.dart';
 import '../widgets/document_pane.dart';
 import '../widgets/media_pane.dart';
+import '../widgets/pane.dart';
 import '../widgets/split_view.dart';
 import '../widgets/theme_button.dart';
 
@@ -35,6 +36,10 @@ class _StudyScreenState extends State<StudyScreen> {
   late final List<LessonItem> _media = widget.lesson.media;
   late final List<LessonItem> _documents = widget.lesson.documents;
   late ViewMode _mode;
+  late ViewMode _split;
+  final _dismissed = <String>{};
+
+  bool get _hasBoth => _media.isNotEmpty && _documents.isNotEmpty;
   int _track = 0;
   int _document = 0;
   bool _autoPlay = false;
@@ -47,6 +52,7 @@ class _StudyScreenState extends State<StudyScreen> {
     final portrait = view.physicalSize.height > view.physicalSize.width;
     final saved = widget.api.prefs.getInt('view_mode') ??
         (portrait ? ViewMode.stacked : ViewMode.sideBySide).index;
+    _split = portrait ? ViewMode.stacked : ViewMode.sideBySide;
     _mode = _media.isEmpty
         ? ViewMode.document
         : _documents.isEmpty
@@ -56,6 +62,8 @@ class _StudyScreenState extends State<StudyScreen> {
     final started =
         _media.lastIndexWhere((i) => (i.progress ?? 0) > 0);
     if (started >= 0) _track = started;
+    if (_isSplit(_mode)) _split = _mode;
+    _applyLink();
     _stopListening = listenFullscreenExit(() {
       if (mounted) setState(() => _fullscreen = false);
     });
@@ -84,19 +92,134 @@ class _StudyScreenState extends State<StudyScreen> {
     }
   }
 
+  static bool _isSplit(ViewMode mode) =>
+      mode == ViewMode.sideBySide || mode == ViewMode.stacked;
+
   void _setMode(ViewMode mode) {
+    if (_isSplit(mode)) _split = mode;
     setState(() => _mode = mode);
     widget.api.prefs.setInt('view_mode', mode.index);
   }
 
   /// Flip between video and tab; from a split view, go to the tab.
-  void _swap() => _setMode(
-      _mode == ViewMode.document ? ViewMode.video : ViewMode.document);
+  void _swap() {
+    if (!_hasBoth) return;
+    _setMode(
+        _mode == ViewMode.document ? ViewMode.video : ViewMode.document);
+  }
 
   void _play(int track) => setState(() {
         _track = track;
         _autoPlay = true;
+        _applyLink();
       });
+
+  /// Opens the PDF page linked to the current video or audio file.
+  void _applyLink() {
+    if (_media.isEmpty) return;
+    final link = widget.lesson.links[_media[_track].id];
+    if (link == null) return;
+    final n = _documents.indexWhere((d) => d.id == link.documentId);
+    if (n < 0) return;
+    if (_documents[n].kind == 'pdf') {
+      _documents[n].progress = link.page.toDouble();
+    }
+    if (n == _document) _viewer.currentState?.showPage(link.page);
+    _document = n;
+  }
+
+  int get _page => _documents[_document].progress?.round() ?? 1;
+
+  /// Whether the current video is linked to exactly what is on screen.
+  bool get _linkedHere {
+    final link = widget.lesson.links[_media[_track].id];
+    return link != null &&
+        link.documentId == _documents[_document].id &&
+        (_documents[_document].kind != 'pdf' || link.page == _page);
+  }
+
+  Future<void> _saveLink(PageLink link) async {
+    try {
+      await widget.api.call(
+          'PUT',
+          '/lessons/${widget.lesson.id}/links/${link.mediaId}',
+          {'document_id': link.documentId, 'page': link.page});
+      if (!mounted) return;
+      setState(() => widget.lesson.links[link.mediaId] = link);
+      _message('Linked: this will open with the video');
+    } catch (_) {
+      if (mounted) _message('Could not save the link');
+    }
+  }
+
+  Future<void> _removeLink(String mediaId) async {
+    try {
+      await widget.api
+          .call('DELETE', '/lessons/${widget.lesson.id}/links/$mediaId');
+      if (!mounted) return;
+      setState(() => widget.lesson.links.remove(mediaId));
+      _message('Link removed');
+    } catch (_) {
+      if (mounted) _message('Could not remove the link');
+    }
+  }
+
+  Widget _linkButton() {
+    final mediaId = _media[_track].id;
+    final linked = _linkedHere;
+    return IconButton(
+      tooltip: linked ? 'Unlink from this video' : 'Link this page to the video',
+      visualDensity: VisualDensity.compact,
+      isSelected: linked,
+      onPressed: () => linked
+          ? _removeLink(mediaId)
+          : _saveLink(PageLink(
+              mediaId: mediaId,
+              documentId: _documents[_document].id,
+              page: _page)),
+      icon: const Icon(Icons.add_link),
+      selectedIcon: const Icon(Icons.link),
+    );
+  }
+
+  /// Offers the PDF whose name matches the current video, until confirmed.
+  Widget? _suggestion() {
+    if (!_hasBoth) return null;
+    final mediaId = _media[_track].id;
+    final guess = widget.lesson.suggestions[mediaId];
+    if (guess == null ||
+        widget.lesson.links.containsKey(mediaId) ||
+        _dismissed.contains(mediaId)) {
+      return null;
+    }
+    final n = _documents.indexWhere((d) => d.id == guess.documentId);
+    if (n < 0) return null;
+    return Material(
+      color: Theme.of(context).colorScheme.secondaryContainer,
+      child: Row(
+        children: [
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text('Match: ${_documents[n].label}',
+                maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+          TextButton(
+            onPressed: () {
+              setState(() => _document = n);
+              _saveLink(guess);
+            },
+            child: const Text('Link'),
+          ),
+          IconButton(
+            tooltip: 'Dismiss',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => _dismissed.add(mediaId)),
+            icon: const Icon(Icons.close, size: 18),
+          ),
+        ],
+      ),
+    );
+  }
 
   void _message(String text) => ScaffoldMessenger.of(context)
       .showSnackBar(SnackBar(content: Text(text)));
@@ -160,8 +283,10 @@ class _StudyScreenState extends State<StudyScreen> {
                     item.kind == 'audio'
                         ? Icons.audiotrack
                         : Icons.movie_outlined,
-                    n == _track,
-                    () => _play(n)),
+                    n == _track, () {
+                  _play(n);
+                  if (_mode == ViewMode.document) _setMode(ViewMode.video);
+                }),
               if (_documents.isNotEmpty) const Divider(),
               for (final (n, item) in _documents.indexed)
                 tile(item, Icons.description_outlined, n == _document, () {
@@ -215,12 +340,48 @@ class _StudyScreenState extends State<StudyScreen> {
               onNextDocument: _document + 1 < _documents.length
                   ? () => setState(() => _document++)
                   : null,
+              onPage: () => setState(() {}),
             ),
           );
     // A new file means a new player, while the GlobalKey still reaches it.
     final player = KeyedSubtree(
       key: ValueKey(_media.isEmpty ? '' : _media[_track].id),
       child: media,
+    );
+    final split = _isSplit(_mode);
+    final videoPane = Pane(
+      files: _media,
+      selected: _track,
+      onSelected: _play,
+      actions: [
+        if (_hasBoth && _mode == ViewMode.video)
+          TextButton.icon(
+            onPressed: () => _setMode(_split),
+            icon: const Icon(Icons.description_outlined),
+            label: const Text('Show PDF'),
+          ),
+      ],
+      onClose: split ? () => _setMode(ViewMode.document) : null,
+      closeTooltip: 'Close video',
+      child: player,
+    );
+    final documentPane = Pane(
+      files: _documents,
+      selected: _document,
+      onSelected: (n) => setState(() => _document = n),
+      actions: [
+        if (_hasBoth) _linkButton(),
+        if (_hasBoth && _mode == ViewMode.document)
+          TextButton.icon(
+            onPressed: () => _setMode(_split),
+            icon: const Icon(Icons.movie_outlined),
+            label: const Text('Show video'),
+          ),
+      ],
+      onClose: split ? () => _setMode(ViewMode.video) : null,
+      closeTooltip: 'Close PDF',
+      banner: _suggestion(),
+      child: document,
     );
     return CallbackShortcuts(
       bindings: {
@@ -275,7 +436,8 @@ class _StudyScreenState extends State<StudyScreen> {
                     Text(_downloading!),
                   ]),
                 Expanded(
-                  child: SplitView(mode: _mode, first: player, second: document),
+                  child: SplitView(
+                      mode: _mode, first: videoPane, second: documentPane),
                 ),
                 Padding(
                   padding: const EdgeInsets.all(4),
@@ -289,7 +451,8 @@ class _StudyScreenState extends State<StudyScreen> {
                               _track > 0 ? () => _play(_track - 1) : null,
                           icon: const Icon(Icons.skip_previous),
                         ),
-                      SegmentedButton<ViewMode>(
+                      // Nothing to switch between in a PDF-only lesson.
+                      if (_hasBoth) SegmentedButton<ViewMode>(
                         showSelectedIcon: false,
                         segments: const [
                           ButtonSegment(

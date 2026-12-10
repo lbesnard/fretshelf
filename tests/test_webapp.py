@@ -161,3 +161,28 @@ def test_avi_is_converted_with_chapters_available(app, config):
         time.sleep(0.1)
     assert status == {"state": "ready"}
     assert client.get(f"{url}/file", headers=headers).status_code == 200
+
+
+def test_link_is_shared_and_survives_rescan(app, config):
+    client, headers = login(app)
+    lesson = first_lesson(client, headers)
+    ids = {i["kind"]: i["id"] for i in lesson["items"]}
+    url = f"/api/lessons/{lesson['id']}/links/{ids['audio']}"
+    assert client.put(url, json={"document_id": ids["pdf"], "page": 3}, headers=headers).status_code == 200
+    rescan(config, app.extensions["fretshelf_db"])
+    other, other_headers = login(app, "kid")
+    assert first_lesson(other, other_headers)["links"] == [
+        {"media_id": ids["audio"], "document_id": ids["pdf"], "page": 3}
+    ]
+    assert other.delete(url, headers=other_headers).status_code == 200
+    assert first_lesson(client, headers)["links"] == []
+
+
+def test_link_rejects_bad_input(app):
+    client, headers = login(app)
+    lesson = first_lesson(client, headers)
+    ids = {i["kind"]: i["id"] for i in lesson["items"]}
+    url = f"/api/lessons/{lesson['id']}/links/{ids['audio']}"
+    assert client.put(url, json={"document_id": ids["pdf"], "page": 0}, headers=headers).status_code == 400
+    assert client.put(url, json={"document_id": ids["audio"], "page": 1}, headers=headers).status_code == 404
+    assert app.test_client().put(url, json={}).status_code == 401
