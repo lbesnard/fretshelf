@@ -10,6 +10,7 @@ import '../autoscroll.dart';
 import '../models.dart';
 import '../offline.dart';
 import 'autoscroll_bar.dart';
+import 'page_bookmarks.dart';
 
 /// A PDF or scanned page, fitted to the pane. Remembers the page you were on.
 class DocumentPane extends StatefulWidget {
@@ -66,11 +67,21 @@ class DocumentPaneState extends State<DocumentPane>
 
   String get _scrollKey => 'scroll_${widget.item.id}';
 
+  late final _bookmarks =
+      PageBookmarks(widget.api, widget.item.id, () {
+    if (mounted) setState(() {});
+  });
+
+  void addBookmark() {
+    if (!_isImage) _bookmarks.add(context, _page);
+  }
+
   @override
   void initState() {
     super.initState();
     final saved = widget.item.progress?.round() ?? 1;
     if (!_isImage && saved > 1) _page = saved;
+    if (!_isImage) _bookmarks.load();
   }
 
   @override
@@ -133,17 +144,32 @@ class DocumentPaneState extends State<DocumentPane>
       if (_ticker.isActive) {
         _ticker.stop();
       } else {
+        // Pressing play again at the very end starts the last page over.
+        if (_through >= 1) _through = 0;
         _lastTick = Duration.zero;
         _ticker.start();
-        _follow();
       }
     });
+  }
+
+  void _openAutoscroll() {
+    setState(() => _autoscrollOpen = true);
+    _fitAfterRelayout();
   }
 
   void _closeAutoscroll() {
     _ticker.stop();
     setState(() => _autoscrollOpen = false);
-    fitPage();
+    _fitAfterRelayout();
+  }
+
+  /// Opening or closing autoscroll moves the pages, and the viewer takes a
+  /// moment to lay them out again.
+  void _fitAfterRelayout() {
+    final page = _page;
+    Future<void>.delayed(const Duration(milliseconds: 100), () {
+      if (mounted && !_ticker.isActive) _show(page);
+    });
   }
 
   void changeTempo(int by) {
@@ -161,38 +187,54 @@ class DocumentPaneState extends State<DocumentPane>
     _lastTick = elapsed;
     final beat = _beats.floor();
     _beats += seconds * _scroll.bpm / 60;
-    _through += seconds / _scroll.secondsPerPage;
-    if (_through >= 1) {
-      if (_page < _pages) {
-        _show(_page + 1);
-      } else {
-        _through = 1;
-        _ticker.stop();
-        setState(() {});
-        return;
-      }
-    } else {
-      _follow();
+    _moveBy(seconds / _scroll.secondsPerPage);
+    if (_page == _pages && _through >= 1) {
+      _ticker.stop();
+      setState(() {});
+    } else if (_beats.floor() != beat) {
+      setState(() {});
     }
-    if (_beats.floor() != beat) setState(() {});
   }
 
-  /// Fills the pane's width and keeps the line being played in view, a third
-  /// of the way down. A page that fits entirely just stays put.
+  /// Moves forward (or back) by a fraction of a page, carrying over into the
+  /// neighbouring pages.
+  void _moveBy(double pages) {
+    var page = _page;
+    var through = _through + pages;
+    while (through >= 1 && page < _pages) {
+      page++;
+      through -= 1;
+    }
+    while (through < 0 && page > 1) {
+      page--;
+      through += 1;
+    }
+    _through = through.clamp(0.0, 1.0);
+    if (page != _page) {
+      setState(() => _page = page);
+      _remember(page);
+      _later(() => widget.onPage?.call());
+    }
+    _follow();
+  }
+
+  /// Fills the pane's width and keeps the line being played a third of the way
+  /// down, rolling straight from one page into the next.
   void _follow() {
     if (!_pdf.isReady) return;
-    final page = _area(_page);
+    final rects = _pdf.layout.pageLayouts;
+    final margin = _pdf.params.margin;
+    final page = rects[_page - 1];
+    final width = rects.map((r) => r.width).reduce(max) + 2 * margin;
     final view = _pdf.viewSize;
-    final visible = page.width * view.height / view.width;
-    final area = visible >= page.height
-        ? page
-        : Rect.fromLTWH(
-            page.left,
-            page.top +
-                (_through * page.height - visible / 3)
-                    .clamp(0.0, page.height - visible),
-            page.width,
-            visible);
+    final visible = width * view.height / view.width;
+    final top = rects.first.top - margin;
+    final bottom = max(top, rects.last.bottom + margin - visible);
+    final area = Rect.fromLTWH(
+        page.center.dx - width / 2,
+        (page.top + _through * page.height - visible / 3).clamp(top, bottom),
+        width,
+        visible);
     _pdf.goToArea(
         rect: area, anchor: PdfPageAnchor.all, duration: Duration.zero);
   }
@@ -208,12 +250,23 @@ class DocumentPaneState extends State<DocumentPane>
 
   void _wheel(PointerSignalEvent event) {
     if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) return;
+    if (_ticker.isActive) {
+      _nudge(event.scrollDelta.dy);
+      return;
+    }
     // One notch, or one trackpad flick, turns one page.
     final now = DateTime.now();
     final tooSoon = now.difference(_lastWheel).inMilliseconds < 300;
     _lastWheel = now;
     if (tooSoon) return;
     event.scrollDelta.dy > 0 ? nextPage() : previousPage();
+  }
+
+  /// Scrolls by a distance on screen without stopping the autoscroll.
+  void _nudge(double pixels) {
+    if (!_pdf.isReady) return;
+    final height = _pdf.layout.pageLayouts[_page - 1].height;
+    _moveBy(pixels / _pdf.currentZoom / height);
   }
 
   void _pointerDown(PointerDownEvent event) {
@@ -227,7 +280,10 @@ class DocumentPaneState extends State<DocumentPane>
 
   void _pointerUp(PointerEvent event) {
     _fingers.remove(event.pointer);
-    if (_fingers.isNotEmpty || _pinched || _zoomedIn) return;
+    // While scrolling, dragging has already moved us (see _nudge).
+    if (_fingers.isNotEmpty || _pinched || _ticker.isActive || _zoomedIn) {
+      return;
+    }
     final moved = event.position - _swipeStart;
     if (moved.distance < 10) return;
     _later(() {
@@ -241,6 +297,22 @@ class DocumentPaneState extends State<DocumentPane>
       along < 0 ? nextPage() : previousPage();
       if (_page == before) fitPage(); // first or last page: snap back
     });
+  }
+
+  /// Pages one under the other, for autoscroll.
+  static PdfPageLayout _continuous(
+      List<PdfPage> pages, PdfViewerParams params) {
+    final widest = pages.map((p) => p.width).reduce(max);
+    final rects = <Rect>[];
+    var y = params.margin;
+    for (final page in pages) {
+      rects.add(Rect.fromLTWH(params.margin + (widest - page.width) / 2, y,
+          page.width, page.height));
+      y += page.height + params.margin;
+    }
+    return PdfPageLayout(
+        pageLayouts: rects,
+        documentSize: Size(widest + 2 * params.margin, y));
   }
 
   /// Pages far enough apart that only one is on screen at a time.
@@ -292,8 +364,14 @@ class DocumentPaneState extends State<DocumentPane>
   }
 
   void _pageChanged(int? page) {
-    if (page == null) return;
+    // While scrolling, two pages are often on screen: the tempo decides which
+    // one we are on, not the viewer.
+    if (page == null || _ticker.isActive) return;
     _later(() => setState(() => _page = page));
+    _remember(page);
+  }
+
+  void _remember(int page) {
     if (page == widget.item.progress?.round()) return;
     widget.item.progress = page.toDouble();
     _later(() => widget.onPage?.call());
@@ -318,7 +396,7 @@ class DocumentPaneState extends State<DocumentPane>
     }
     final params = PdfViewerParams(
       pageAnchor: PdfPageAnchor.all,
-      layoutPages: _onePageAtATime,
+      layoutPages: _autoscrollOpen ? _continuous : _onePageAtATime,
       // The wheel turns pages (see _wheel) instead of scrolling.
       scrollByMouseWheel: 0,
       onViewerReady: _ready,
@@ -330,6 +408,9 @@ class DocumentPaneState extends State<DocumentPane>
     return Listener(
       onPointerSignal: _wheel,
       onPointerDown: _pointerDown,
+      onPointerMove: (e) {
+        if (_ticker.isActive && _fingers.length == 1) _nudge(-e.delta.dy);
+      },
       onPointerUp: _pointerUp,
       onPointerCancel: (e) => _fingers.remove(e.pointer),
       child: local != null
@@ -374,10 +455,12 @@ class DocumentPaneState extends State<DocumentPane>
         ],
         Positioned(
           bottom: 8,
-          left: 0,
-          right: 0,
+          left: 4,
+          right: 4,
           child: Center(
-            child: Material(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Material(
               color: Theme.of(context)
                   .colorScheme
                   .surfaceContainerHighest
@@ -406,14 +489,24 @@ class DocumentPaneState extends State<DocumentPane>
                   ),
                   if (!_isImage)
                     IconButton(
+                      tooltip: 'Bookmarks (B adds one)',
+                      onPressed: () =>
+                          _bookmarks.show(context, _page, showPage),
+                      icon: Icon(_bookmarks.has(_page)
+                          ? Icons.bookmark
+                          : Icons.bookmark_border),
+                    ),
+                  if (!_isImage)
+                    IconButton(
                       tooltip: 'Autoscroll (A)',
                       isSelected: _autoscrollOpen,
                       onPressed: () => _autoscrollOpen
                           ? _closeAutoscroll()
-                          : setState(() => _autoscrollOpen = true),
+                          : _openAutoscroll(),
                       icon: const Icon(Icons.slow_motion_video),
                     ),
                 ],
+              ),
               ),
             ),
           ),

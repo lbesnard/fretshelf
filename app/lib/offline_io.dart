@@ -74,14 +74,15 @@ class Offline {
           extension = 'mp4';
           final prepare = '/items/${item.id}/prepare'
               '${smaller == null ? '' : '?quality=$smaller'}';
+          onStatus('Converting $step…');
           while (state != 'ready') {
-            onStatus('Converting $step…');
             final status = await api.call('POST', prepare) as Map;
             state = status['state'] as String;
             if (state == 'failed') {
               throw ApiException(500, 'Could not convert ${item.title}');
             }
             if (state != 'ready') {
+              onStatus('$step · ${conversionText(status)}');
               await Future<void>.delayed(const Duration(seconds: 5));
             }
           }

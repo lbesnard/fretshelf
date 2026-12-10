@@ -10,7 +10,7 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import __version__, auth, media
+from . import __version__, auth, covers, media
 from .config import Config
 from .db import Database
 from .library import LibraryUnavailable, rescan
@@ -168,6 +168,24 @@ def create_app(config: Config) -> Flask:
         linked = {link["media_id"] for link in row["links"]}
         row["suggestions"] = [s for s in suggest_links(row["items"]) if s["media_id"] not in linked]
         return jsonify(row)
+
+    @app.get("/api/lessons/<lesson_id>/cover")
+    @logged_in()
+    def cover(lesson_id):
+        items = db.query("SELECT id, kind, path FROM items WHERE lesson_id = ? ORDER BY position", lesson_id)
+        chosen = covers.pick_cover(items)
+        if not chosen:
+            abort(404, "No cover")
+        _, source = find_item(chosen["id"])
+        # A changed file gets a new thumbnail.
+        target = config.cache / "covers" / f"{chosen['id']}-{source.stat().st_mtime_ns}.jpg"
+        if not target.exists():
+            try:
+                covers.make_thumbnail(source, chosen["kind"], target)
+            except Exception:  # damaged or password-protected file
+                app.logger.warning("No cover from %s", source, exc_info=True)
+                abort(404, "No cover")
+        return send_file(target.resolve(), mimetype="image/jpeg", max_age=86400)
 
     @app.route("/api/lessons/<lesson_id>/links/<media_id>", methods=["PUT", "DELETE"])
     @logged_in()

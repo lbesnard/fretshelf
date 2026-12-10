@@ -36,6 +36,8 @@ class MediaPaneState extends State<MediaPane> {
   VideoPlayerController? _video;
   List<Chapter> _chapters = [];
   String? _status;
+  bool _converting = false;
+  double? _converted; // 0 to 1, once the server knows
   Duration? _loopStart;
   Duration? _loopEnd;
   Timer? _saver;
@@ -99,13 +101,19 @@ class MediaPaneState extends State<MediaPane> {
       video.addListener(_onTick);
       setState(() {
         _video = video;
+        _converting = false;
         _status = null;
       });
       // Browsers may refuse to autoplay; the play button still works.
       if (widget.autoPlay) await video.play();
       await _loadChapters();
     } catch (e) {
-      if (mounted) setState(() => _status = 'Cannot play this file.\n$e');
+      if (mounted) {
+        setState(() {
+          _converting = false;
+          _status = 'Cannot play this file.\n$e';
+        });
+      }
     }
   }
 
@@ -114,8 +122,11 @@ class MediaPaneState extends State<MediaPane> {
     final info = await widget.api.call('GET', _itemPath) as Map;
     var status = info['status'] as Map;
     while (mounted && status['state'] != 'ready') {
-      setState(() => _status =
-          'Converting for playback…\nThis happens once and can take a few minutes.');
+      setState(() {
+        _converting = true;
+        _converted = (status['progress'] as num?)?.toDouble();
+        _status = '${conversionText(status)}\nThis only happens once.';
+      });
       status = await widget.api.call('POST', '$_itemPath/prepare') as Map;
       if (status['state'] == 'failed') {
         throw ApiException(500, '${status['error']}');
@@ -386,8 +397,8 @@ class MediaPaneState extends State<MediaPane> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_status == null || _status!.startsWith('Converting'))
-              const CircularProgressIndicator(),
+            if (_status == null || _converting)
+              CircularProgressIndicator(value: _converted),
             if (_status != null)
               Padding(
                 padding: const EdgeInsets.all(16),
@@ -441,15 +452,15 @@ class MediaPaneState extends State<MediaPane> {
               children: [
                 _chapterButton(value.position, forward: false),
                 IconButton(
-                    tooltip: 'Back 10 seconds',
+                    tooltip: 'Back 10 seconds (H: 5 s)',
                     onPressed: () => skip(-10),
                     icon: const Icon(Icons.replay_10)),
                 IconButton(
-                    tooltip: 'Play / pause',
+                    tooltip: 'Play / pause (Space)',
                     onPressed: togglePlay,
                     icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow)),
                 IconButton(
-                    tooltip: 'Forward 10 seconds',
+                    tooltip: 'Forward 10 seconds (L: 5 s)',
                     onPressed: () => skip(10),
                     icon: const Icon(Icons.forward_10)),
                 _chapterButton(value.position, forward: true),

@@ -22,6 +22,11 @@ Preview the result without the files, from the output of `tree`:
 fretshelf preview music_list
 ```
 
+## Covers
+
+Each lesson in the list shows a cover: `cover.jpg` (or `folder.jpg`,
+`front.jpg`) if the folder has one, otherwise the first page of its PDF.
+
 ## Matching videos with PDFs
 
 In a lesson, each pane has a picker for its file. To remember that a PDF page

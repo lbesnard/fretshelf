@@ -3,6 +3,7 @@ import subprocess
 import time
 
 import pytest
+from PIL import Image
 
 from fretshelf import auth
 from fretshelf.config import Config
@@ -198,6 +199,18 @@ def test_smaller_copy_for_download(app, config, tmp_path):
     assert client.get(f"{url}/file", headers=headers).data == video.read_bytes()
     assert client.get(f"{url}/file?quality=999", headers=headers).status_code == 400
     assert client.get(f"/api/items/{items['song']}/file?quality=360", headers=headers).status_code == 400
+
+
+def test_cover(app, config):
+    client, headers = login(app)
+    url = f"/api/lessons/{first_lesson(client, headers)['id']}/cover"
+    # The fixture's PDF is not a real one: no cover rather than an error.
+    assert client.get(url, headers=headers).status_code == 404
+    Image.new("RGB", (400, 400), "blue").save(config.library / "SG" / "Artist - Tune" / "cover.jpg")
+    rescan(config, app.extensions["fretshelf_db"])
+    response = client.get(url, headers=headers)
+    assert response.status_code == 200 and response.mimetype == "image/jpeg"
+    assert app.test_client().get(url).status_code == 401
 
 
 def test_link_is_shared_and_survives_rescan(app, config):

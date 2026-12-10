@@ -6,7 +6,9 @@ The library is read-only, so converted files go to the cache folder.
 import json
 import queue
 import subprocess
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 _DIRECT_AUDIO = {".mp3", ".m4a", ".ogg", ".wav", ".flac", ".aac"}
@@ -94,6 +96,33 @@ def ffmpeg_command(source: Path, kind: str, mode: str, target: Path) -> list[str
     return base + inputs + maps + codec + ["-movflags", "+faststart", "-f", "mp4", str(target)]
 
 
+def progress(line: str, duration: float, elapsed: float) -> dict | None:
+    """Fraction done and seconds left, from a line of `ffmpeg -progress`."""
+    key, _, value = line.strip().partition("=")
+    if key != "out_time_us" or not value.isdigit() or duration <= 0:
+        return None
+    done = min(int(value) / 1e6 / duration, 0.99)
+    # Too early to guess in the first few seconds.
+    eta = round(elapsed * (1 - done) / done) if done > 0 and elapsed >= 3 else None
+    return {"progress": round(done, 3), "eta": eta}
+
+
+def run_ffmpeg(command: list[str], duration: float, report) -> None:
+    """Runs ffmpeg, calling `report(progress=..., eta=...)` as it goes."""
+    command = [command[0], "-progress", "pipe:1", "-nostats", *command[1:]]
+    started = time.monotonic()
+    # Errors go to a file: a full pipe nobody reads would stall ffmpeg.
+    with tempfile.TemporaryFile("w+") as errors:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            for line in process.stdout:
+                update = progress(line, duration, time.monotonic() - started)
+                if update:
+                    report(**update)
+        if process.returncode != 0:
+            errors.seek(0)
+            raise RuntimeError(errors.read().strip()[-500:] or "ffmpeg failed")
+
+
 class Converter:
     """One background conversion at a time, so a small server stays usable."""
 
@@ -111,7 +140,9 @@ class Converter:
         if self.target(item_id).exists():
             return {"state": "ready"}
         with self._lock:
-            return dict(self._state.get(item_id, {"state": "needed"}))
+            state = dict(self._state.get(item_id, {"state": "needed"}))
+        # "ready" without the file means the cache has been emptied since.
+        return {"state": "needed"} if state["state"] == "ready" else state
 
     def request(self, item_id: str, source: Path, kind: str, mode: str) -> dict:
         with self._lock:
@@ -135,11 +166,11 @@ class Converter:
             partial = self.cache / f"{item_id}.part"
             try:
                 self.cache.mkdir(parents=True, exist_ok=True)
-                result = subprocess.run(
-                    ffmpeg_command(source, kind, mode, partial), capture_output=True, text=True
+                duration = float(probe(source).get("format", {}).get("duration") or 0)
+                run_ffmpeg(
+                    ffmpeg_command(source, kind, mode, partial), duration,
+                    lambda **update: self._set(item_id, state="running", **update),
                 )
-                if result.returncode != 0:
-                    raise RuntimeError(result.stderr.strip()[-500:] or "ffmpeg failed")
                 partial.replace(self.target(item_id))
                 self._set(item_id, state="ready")
             except Exception as error:  # report to the user, keep the worker alive

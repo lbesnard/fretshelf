@@ -114,9 +114,9 @@ class _AutoscrollBarState extends State<AutoscrollBar> {
                     : downbeat
                         ? colors.error
                         : colors.primary),
-            button('Slower (↓)', Icons.remove, () => _bpm(bpm - 5)),
+            button('Slower (J)', Icons.remove, () => _bpm(bpm - 5)),
             Text('$bpm BPM'),
-            button('Faster (↑)', Icons.add, () => _bpm(bpm + 5)),
+            button('Faster (K)', Icons.add, () => _bpm(bpm + 5)),
             TextButton(
               onPressed: () {
                 final tapped = _taps.tap(DateTime.now());
