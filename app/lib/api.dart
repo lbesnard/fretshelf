@@ -57,10 +57,11 @@ class Api extends ChangeNotifier {
   Uri _uri(String path) => Uri.parse('$server/api$path');
 
   /// URL usable by video and PDF widgets.
-  Uri fileUri(String itemId, {bool download = false}) =>
+  Uri fileUri(String itemId, {bool download = false, String? quality}) =>
       _uri('/items/$itemId/file').replace(queryParameters: {
         'token': token ?? '',
         if (download) 'download': '1',
+        if (quality != null) 'quality': quality,
       });
 
   Future<dynamic> call(String method, String path, [Object? body]) async {

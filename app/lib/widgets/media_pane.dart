@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
@@ -39,6 +41,7 @@ class MediaPaneState extends State<MediaPane> {
   Timer? _saver;
   bool _finished = false;
   double _speed = 1;
+  bool _naming = false;
 
   String get _itemPath => '/items/${widget.item.id}';
 
@@ -166,6 +169,24 @@ class MediaPaneState extends State<MediaPane> {
     video.seekTo(video.value.position + Duration(seconds: seconds));
   }
 
+  double? _chapterFrom(Duration position, {required bool forward}) =>
+      adjacentChapter(_chapters, position.inMilliseconds / 1000,
+          forward: forward);
+
+  Widget _chapterButton(Duration position, {required bool forward}) {
+    final target = _chapterFrom(position, forward: forward);
+    return IconButton(
+      tooltip: forward ? 'Next chapter' : 'Previous chapter',
+      onPressed: target == null
+          ? null
+          : () => _video!
+              .seekTo(Duration(milliseconds: (target * 1000).round())),
+      icon: Icon(forward
+          ? Icons.keyboard_double_arrow_right
+          : Icons.keyboard_double_arrow_left),
+    );
+  }
+
   void _cycleLoop() {
     final now = _video!.value.position;
     setState(() {
@@ -180,13 +201,70 @@ class MediaPaneState extends State<MediaPane> {
     });
   }
 
-  Future<void> _addBookmark() async {
-    final at = _video!.value.position;
-    final name = TextEditingController(text: 'At ${formatTime(at)}');
+  /// Adds a chapter at the current position. The video pauses while the
+  /// name is typed; Enter on an empty box keeps the time as the name.
+  Future<void> addChapter() async {
+    final video = _video;
+    if (video == null || _naming) return;
+    _naming = true;
+    final at = video.value.position;
+    final wasPlaying = video.value.isPlaying;
+    await video.pause();
+    try {
+      await _nameAndSave(at);
+    } finally {
+      _naming = false;
+      if (mounted && wasPlaying) await video.play();
+    }
+  }
+
+  Future<void> _nameAndSave(Duration at) async {
+    if (!mounted) return;
+    final fallback = 'At ${formatTime(at)}';
+    final name = TextEditingController();
     final title = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('New chapter'),
+        title: Text('New chapter at ${formatTime(at)}'),
+        content: TextField(
+          controller: name,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Name (optional)'),
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, name.text),
+              child: const Text('Save')),
+        ],
+      ),
+    );
+    if (title == null) return;
+    try {
+      await widget.api.call('POST', '$_itemPath/bookmarks', {
+        'start': at.inMilliseconds / 1000,
+        'title': title.trim().isEmpty ? fallback : title.trim(),
+      });
+      await _loadChapters();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
+  }
+
+  Future<void> _renameChapter(Chapter chapter) async {
+    final name = TextEditingController(text: chapter.title)
+      ..selection =
+          TextSelection(baseOffset: 0, extentOffset: chapter.title.length);
+    final title = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Rename chapter'),
         content: TextField(
           controller: name,
           autofocus: true,
@@ -202,16 +280,47 @@ class MediaPaneState extends State<MediaPane> {
         ],
       ),
     );
-    if (title == null) return;
+    if (title == null || title.trim().isEmpty) return;
     try {
-      await widget.api.call('POST', '$_itemPath/bookmarks',
-          {'start': at.inMilliseconds / 1000, 'title': title});
+      await widget.api.call(
+          'PUT', '/bookmarks/${chapter.bookmarkId}', {'title': title.trim()});
       await _loadChapters();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$e')));
       }
+    }
+  }
+
+  /// Right-click or long-press on the video.
+  Future<void> _showVideoMenu(Offset position) async {
+    final screen = MediaQuery.sizeOf(context);
+    final choice = await showMenu<int>(
+      context: context,
+      position: RelativeRect.fromLTRB(position.dx, position.dy,
+          screen.width - position.dx, screen.height - position.dy),
+      items: [
+        PopupMenuItem(
+          value: -1,
+          child: Text(
+              'Add chapter at ${formatTime(_video!.value.position)}'),
+        ),
+        if (_chapters.isNotEmpty) const PopupMenuDivider(),
+        for (final (n, chapter) in _chapters.indexed)
+          PopupMenuItem(
+            value: n,
+            child: Text(
+                '${formatTime(Duration(milliseconds: (chapter.start * 1000).round()))}  ${chapter.title}'),
+          ),
+      ],
+    );
+    if (choice == null || !mounted) return;
+    if (choice < 0) {
+      await addChapter();
+    } else {
+      await _video!.seekTo(
+          Duration(milliseconds: (_chapters[choice].start * 1000).round()));
     }
   }
 
@@ -225,7 +334,7 @@ class MediaPaneState extends State<MediaPane> {
             title: const Text('Add a chapter here'),
             onTap: () {
               Navigator.pop(context);
-              _addBookmark();
+              addChapter();
             },
           ),
           for (final chapter in _chapters)
@@ -240,15 +349,28 @@ class MediaPaneState extends State<MediaPane> {
               },
               trailing: chapter.bookmarkId == null
                   ? null
-                  : IconButton(
-                      tooltip: 'Delete chapter',
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () async {
-                        Navigator.pop(context);
-                        await widget.api.call(
-                            'DELETE', '/bookmarks/${chapter.bookmarkId}');
-                        await _loadChapters();
-                      },
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Rename chapter',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () {
+                            Navigator.pop(context);
+                            _renameChapter(chapter);
+                          },
+                        ),
+                        IconButton(
+                          tooltip: 'Delete chapter',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () async {
+                            Navigator.pop(context);
+                            await widget.api.call(
+                                'DELETE', '/bookmarks/${chapter.bookmarkId}');
+                            await _loadChapters();
+                          },
+                        ),
+                      ],
                     ),
             ),
         ],
@@ -278,16 +400,33 @@ class MediaPaneState extends State<MediaPane> {
     return Column(
       children: [
         Expanded(
-          child: ColoredBox(
-            color: Colors.black,
-            child: Center(
-              child: widget.item.kind == 'audio'
-                  ? const Icon(Icons.music_note, size: 64, color: Colors.white54)
-                  : AspectRatio(
-                      aspectRatio: video.value.aspectRatio,
-                      child: GestureDetector(
-                          onTap: togglePlay, child: VideoPlayer(video)),
-                    ),
+          child: MouseRegion(
+            // Keep the browser's own menu away from our right-click.
+            onEnter: (_) {
+              if (kIsWeb) BrowserContextMenu.disableContextMenu();
+            },
+            onExit: (_) {
+              if (kIsWeb) BrowserContextMenu.enableContextMenu();
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: togglePlay,
+              onSecondaryTapUp: (d) => _showVideoMenu(d.globalPosition),
+              onLongPressStart: (d) => _showVideoMenu(d.globalPosition),
+              child: ColoredBox(
+                color: Colors.black,
+                child: Center(
+                  child: widget.item.kind == 'audio'
+                      ? const Icon(Icons.music_note,
+                          size: 64, color: Colors.white54)
+                      : AspectRatio(
+                          aspectRatio: video.value.aspectRatio,
+                          // The web video element would otherwise swallow
+                          // clicks meant for the detector around it.
+                          child: IgnorePointer(child: VideoPlayer(video)),
+                        ),
+                ),
+              ),
             ),
           ),
         ),
@@ -300,6 +439,7 @@ class MediaPaneState extends State<MediaPane> {
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
+                _chapterButton(value.position, forward: false),
                 IconButton(
                     tooltip: 'Back 10 seconds',
                     onPressed: () => skip(-10),
@@ -312,6 +452,7 @@ class MediaPaneState extends State<MediaPane> {
                     tooltip: 'Forward 10 seconds',
                     onPressed: () => skip(10),
                     icon: const Icon(Icons.forward_10)),
+                _chapterButton(value.position, forward: true),
                 Text(
                     '${formatTime(value.position)} / ${formatTime(value.duration)}'),
                 const SizedBox(width: 8),
@@ -338,6 +479,10 @@ class MediaPaneState extends State<MediaPane> {
                           ? 'Set B'
                           : 'Stop loop'),
                 ),
+                IconButton(
+                    tooltip: 'Add chapter here (C)',
+                    onPressed: addChapter,
+                    icon: const Icon(Icons.bookmark_add_outlined)),
                 TextButton.icon(
                   onPressed: _showChapters,
                   icon: const Icon(Icons.list),

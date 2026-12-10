@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -29,8 +30,13 @@ class StudyScreen extends StatefulWidget {
 }
 
 class _StudyScreenState extends State<StudyScreen> {
-  final _player = GlobalKey<MediaPaneState>();
-  final _viewer = GlobalKey<DocumentPaneState>();
+  // One key per file: picking another file must build a new player or viewer,
+  // not hand the old one a new file.
+  GlobalKey<MediaPaneState>? get _player =>
+      _media.isEmpty ? null : GlobalObjectKey<MediaPaneState>(_media[_track]);
+  GlobalKey<DocumentPaneState>? get _viewer => _documents.isEmpty
+      ? null
+      : GlobalObjectKey<DocumentPaneState>(_documents[_document]);
   late final void Function() _stopListening;
   bool _fullscreen = false;
   late final List<LessonItem> _media = widget.lesson.media;
@@ -84,11 +90,11 @@ class _StudyScreenState extends State<StudyScreen> {
   /// Arrow keys turn pages, or skip the video when only the video is shown.
   void _arrow(int direction) {
     if (_mode == ViewMode.video) {
-      _player.currentState?.skip(5 * direction);
+      _player?.currentState?.skip(5 * direction);
     } else if (direction < 0) {
-      _viewer.currentState?.previousPage();
+      _viewer?.currentState?.previousPage();
     } else {
-      _viewer.currentState?.nextPage();
+      _viewer?.currentState?.nextPage();
     }
   }
 
@@ -124,7 +130,7 @@ class _StudyScreenState extends State<StudyScreen> {
     if (_documents[n].kind == 'pdf') {
       _documents[n].progress = link.page.toDouble();
     }
-    if (n == _document) _viewer.currentState?.showPage(link.page);
+    if (n == _document) _viewer?.currentState?.showPage(link.page);
     _document = n;
   }
 
@@ -236,6 +242,42 @@ class _StudyScreenState extends State<StudyScreen> {
     }
   }
 
+  /// Returns 'original', a height such as '480', or null if cancelled.
+  Future<String?> _askQuality() async {
+    const options = [
+      ('original', 'Original', 'Largest, ready at once'),
+      ('720', '720p', 'Up to about 16 MB a minute'),
+      ('480', '480p', 'Up to about 8 MB a minute'),
+      ('360', '360p', 'Smallest: about 5 MB a minute at most'),
+    ];
+    final last = widget.api.prefs.getString('download_quality') ?? 'original';
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Download quality'),
+        children: [
+          for (final (value, name, detail) in options)
+            ListTile(
+              title: Text(name),
+              subtitle: Text(detail),
+              selected: value == last,
+              trailing: value == last ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(context, value),
+            ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 8, 24, 0),
+            child: Text('Smaller copies are made by the server first, '
+                'which can take a few minutes.'),
+          ),
+        ],
+      ),
+    );
+    if (choice != null) {
+      await widget.api.prefs.setString('download_quality', choice);
+    }
+    return choice;
+  }
+
   Future<void> _toggleDownload() async {
     final id = widget.lesson.id;
     if (widget.offline.lessonIds.contains(id)) {
@@ -243,16 +285,69 @@ class _StudyScreenState extends State<StudyScreen> {
       if (mounted) setState(() {});
       return;
     }
+    String? quality;
+    if (_media.any((i) => i.kind == 'video')) {
+      final choice = await _askQuality();
+      if (choice == null || !mounted) return;
+      if (choice != 'original') quality = choice;
+    }
     try {
       await widget.offline.download(widget.lesson, (status) {
         if (mounted) setState(() => _downloading = status);
-      });
+      }, quality: quality);
       if (mounted) _message('Saved for offline use');
     } catch (e) {
       if (mounted) _message('Download failed: $e');
     } finally {
       if (mounted) setState(() => _downloading = null);
     }
+  }
+
+  static const _shortcuts = [
+    ('Space', 'Play / pause'),
+    ('\u2190  \u2192', 'Previous / next PDF page\n(video only view: skip 5 s)'),
+    ('J  L', 'Video back / forward 5 s'),
+    ('C', 'Add a chapter here'),
+    ('A', 'Start / pause PDF autoscroll'),
+    ('\u2191  \u2193', 'Autoscroll faster / slower'),
+    ('S', 'Swap video and PDF'),
+    ('F', 'Full screen'),
+    ('?', 'Show this list'),
+  ];
+
+  void _showShortcuts() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Keyboard shortcuts'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (keys, what) in _shortcuts)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                          width: 72,
+                          child: Text(keys,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold))),
+                      Flexible(child: Text(what)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close')),
+        ],
+      ),
+    );
   }
 
   void _showFiles() {
@@ -310,7 +405,7 @@ class _StudyScreenState extends State<StudyScreen> {
   Widget build(BuildContext context) {
     final lesson = widget.lesson;
     final downloaded = widget.offline.lessonIds.contains(lesson.id);
-    final media = _media.isEmpty
+    final player = _media.isEmpty
         ? const Center(child: Text('No video or audio in this lesson'))
         : MediaPane(
             key: _player,
@@ -325,29 +420,19 @@ class _StudyScreenState extends State<StudyScreen> {
           );
     final document = _documents.isEmpty
         ? const Center(child: Text('No PDF in this lesson'))
-        // A new file means a new viewer, while the GlobalKey still reaches it.
-        : KeyedSubtree(
-            key: ValueKey(_documents[_document].id),
-            child: DocumentPane(
-              key: _viewer,
-              api: widget.api,
-              offline: widget.offline,
-              lessonId: lesson.id,
-              item: _documents[_document],
-              onPreviousDocument: _document > 0
-                  ? () => setState(() => _document--)
-                  : null,
-              onNextDocument: _document + 1 < _documents.length
-                  ? () => setState(() => _document++)
-                  : null,
-              onPage: () => setState(() {}),
-            ),
+        : DocumentPane(
+            key: _viewer,
+            api: widget.api,
+            offline: widget.offline,
+            lessonId: lesson.id,
+            item: _documents[_document],
+            onPreviousDocument:
+                _document > 0 ? () => setState(() => _document--) : null,
+            onNextDocument: _document + 1 < _documents.length
+                ? () => setState(() => _document++)
+                : null,
+            onPage: () => setState(() {}),
           );
-    // A new file means a new player, while the GlobalKey still reaches it.
-    final player = KeyedSubtree(
-      key: ValueKey(_media.isEmpty ? '' : _media[_track].id),
-      child: media,
-    );
     final split = _isSplit(_mode);
     final videoPane = Pane(
       files: _media,
@@ -386,15 +471,24 @@ class _StudyScreenState extends State<StudyScreen> {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyS): _swap,
+        const CharacterActivator('?'): _showShortcuts,
+        const SingleActivator(LogicalKeyboardKey.keyA): () =>
+            _viewer?.currentState?.toggleAutoscroll(),
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+            _viewer?.currentState?.changeTempo(5),
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+            _viewer?.currentState?.changeTempo(-5),
         const SingleActivator(LogicalKeyboardKey.space): () =>
-            _player.currentState?.togglePlay(),
+            _player?.currentState?.togglePlay(),
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _arrow(-1),
         const SingleActivator(LogicalKeyboardKey.arrowRight): () => _arrow(1),
         const SingleActivator(LogicalKeyboardKey.keyJ): () =>
-            _player.currentState?.skip(-5),
+            _player?.currentState?.skip(-5),
         const SingleActivator(LogicalKeyboardKey.keyL): () =>
-            _player.currentState?.skip(5),
+            _player?.currentState?.skip(5),
         const SingleActivator(LogicalKeyboardKey.keyF): _toggleFullscreen,
+        const SingleActivator(LogicalKeyboardKey.keyC): () =>
+            _player?.currentState?.addChapter(),
         const SingleActivator(LogicalKeyboardKey.escape): () {
           if (_fullscreen) _toggleFullscreen();
         },
@@ -405,6 +499,11 @@ class _StudyScreenState extends State<StudyScreen> {
           appBar: _fullscreen ? null : AppBar(
             title: Text(lesson.title),
             actions: [
+              if (kIsWeb)
+                IconButton(
+                    tooltip: 'Keyboard shortcuts (?)',
+                    onPressed: _showShortcuts,
+                    icon: const Icon(Icons.keyboard_outlined)),
               ThemeButton(api: widget.api),
               IconButton(
                 tooltip: 'Favourite',

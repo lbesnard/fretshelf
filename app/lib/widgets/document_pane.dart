@@ -1,9 +1,15 @@
+import 'dart:math';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../api.dart';
+import '../autoscroll.dart';
 import '../models.dart';
 import '../offline.dart';
+import 'autoscroll_bar.dart';
 
 /// A PDF or scanned page, fitted to the pane. Remembers the page you were on.
 class DocumentPane extends StatefulWidget {
@@ -34,13 +40,31 @@ class DocumentPane extends StatefulWidget {
   State<DocumentPane> createState() => DocumentPaneState();
 }
 
-class DocumentPaneState extends State<DocumentPane> {
+class DocumentPaneState extends State<DocumentPane>
+    with SingleTickerProviderStateMixin {
   final _pdf = PdfViewerController();
   final _zoom = TransformationController();
   int _page = 1;
   int _pages = 1;
 
   bool get _isImage => widget.item.kind == 'image';
+
+  // For turning pages with the mouse wheel or a swipe.
+  final _fingers = <int>{};
+  Offset _swipeStart = Offset.zero;
+  bool _pinched = false;
+  DateTime _lastWheel = DateTime(0);
+
+  // Autoscroll: how far through the current page we are, from 0 to 1.
+  late ScrollSettings _scroll =
+      ScrollSettings.load(widget.api.prefs.getStringList(_scrollKey));
+  late final Ticker _ticker = createTicker(_tick);
+  Duration _lastTick = Duration.zero;
+  double _through = 0;
+  double _beats = 0;
+  bool _autoscrollOpen = false;
+
+  String get _scrollKey => 'scroll_${widget.item.id}';
 
   @override
   void initState() {
@@ -51,6 +75,7 @@ class DocumentPaneState extends State<DocumentPane> {
 
   @override
   void dispose() {
+    _ticker.dispose();
     _zoom.dispose();
     super.dispose();
   }
@@ -82,13 +107,157 @@ class DocumentPaneState extends State<DocumentPane> {
     });
   }
 
+  Rect _area(int page) =>
+      _pdf.layout.pageLayouts[page - 1].inflate(_pdf.params.margin);
+
   void _show(int page) {
     if (!_pdf.isReady) return;
-    setState(() => _page = page);
-    // Not goToPage: that never zooms in, so a page would stay small after
-    // the pane grows.
-    final area = _pdf.layout.pageLayouts[page - 1].inflate(_pdf.params.margin);
-    _pdf.goToArea(rect: area, anchor: PdfPageAnchor.all);
+    setState(() {
+      _page = page;
+      _through = 0;
+    });
+    if (_ticker.isActive) {
+      _follow();
+    } else {
+      // Not goToPage: that never zooms in, so a page would stay small after
+      // the pane grows.
+      _pdf.goToArea(rect: _area(page), anchor: PdfPageAnchor.all);
+    }
+  }
+
+  /// Starts or pauses scrolling the PDF in time with the tempo.
+  void toggleAutoscroll() {
+    if (_isImage || !_pdf.isReady) return;
+    setState(() {
+      _autoscrollOpen = true;
+      if (_ticker.isActive) {
+        _ticker.stop();
+      } else {
+        _lastTick = Duration.zero;
+        _ticker.start();
+        _follow();
+      }
+    });
+  }
+
+  void _closeAutoscroll() {
+    _ticker.stop();
+    setState(() => _autoscrollOpen = false);
+    fitPage();
+  }
+
+  void changeTempo(int by) {
+    if (!_autoscrollOpen) return;
+    _setScroll(_scroll.copyWith(bpm: _scroll.bpm + by));
+  }
+
+  void _setScroll(ScrollSettings settings) {
+    setState(() => _scroll = settings);
+    widget.api.prefs.setStringList(_scrollKey, settings.save());
+  }
+
+  void _tick(Duration elapsed) {
+    final seconds = (elapsed - _lastTick).inMicroseconds / 1e6;
+    _lastTick = elapsed;
+    final beat = _beats.floor();
+    _beats += seconds * _scroll.bpm / 60;
+    _through += seconds / _scroll.secondsPerPage;
+    if (_through >= 1) {
+      if (_page < _pages) {
+        _show(_page + 1);
+      } else {
+        _through = 1;
+        _ticker.stop();
+        setState(() {});
+        return;
+      }
+    } else {
+      _follow();
+    }
+    if (_beats.floor() != beat) setState(() {});
+  }
+
+  /// Fills the pane's width and keeps the line being played in view, a third
+  /// of the way down. A page that fits entirely just stays put.
+  void _follow() {
+    if (!_pdf.isReady) return;
+    final page = _area(_page);
+    final view = _pdf.viewSize;
+    final visible = page.width * view.height / view.width;
+    final area = visible >= page.height
+        ? page
+        : Rect.fromLTWH(
+            page.left,
+            page.top +
+                (_through * page.height - visible / 3)
+                    .clamp(0.0, page.height - visible),
+            page.width,
+            visible);
+    _pdf.goToArea(
+        rect: area, anchor: PdfPageAnchor.all, duration: Duration.zero);
+  }
+
+  /// Zoomed in, dragging moves around the page instead of turning it.
+  bool get _zoomedIn {
+    if (!_pdf.isReady) return false;
+    final fit = _pdf
+        .calcMatrixForArea(rect: _area(_page), anchor: PdfPageAnchor.all)
+        .getMaxScaleOnAxis();
+    return _pdf.currentZoom > fit * 1.05;
+  }
+
+  void _wheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) return;
+    // One notch, or one trackpad flick, turns one page.
+    final now = DateTime.now();
+    final tooSoon = now.difference(_lastWheel).inMilliseconds < 300;
+    _lastWheel = now;
+    if (tooSoon) return;
+    event.scrollDelta.dy > 0 ? nextPage() : previousPage();
+  }
+
+  void _pointerDown(PointerDownEvent event) {
+    if (_fingers.isEmpty) {
+      _swipeStart = event.position;
+      _pinched = false;
+    }
+    _fingers.add(event.pointer);
+    if (_fingers.length > 1) _pinched = true;
+  }
+
+  void _pointerUp(PointerEvent event) {
+    _fingers.remove(event.pointer);
+    if (_fingers.isNotEmpty || _pinched || _zoomedIn) return;
+    final moved = event.position - _swipeStart;
+    if (moved.distance < 10) return;
+    _later(() {
+      if (moved.distance < 50) {
+        fitPage();
+        return;
+      }
+      // Swiping left or up goes forward.
+      final along = moved.dx.abs() > moved.dy.abs() ? moved.dx : moved.dy;
+      final before = _page;
+      along < 0 ? nextPage() : previousPage();
+      if (_page == before) fitPage(); // first or last page: snap back
+    });
+  }
+
+  /// Pages far enough apart that only one is on screen at a time.
+  static PdfPageLayout _onePageAtATime(
+      List<PdfPage> pages, PdfViewerParams params) {
+    final widest = pages.map((p) => p.width).reduce(max);
+    final tallest = pages.map((p) => p.height).reduce(max);
+    final double gap = max(widest, tallest) * 4;
+    final rects = <Rect>[];
+    var y = gap;
+    for (final page in pages) {
+      rects.add(Rect.fromLTWH(
+          gap + (widest - page.width) / 2, y, page.width, page.height));
+      y += page.height + gap;
+    }
+    return PdfPageLayout(
+        pageLayouts: rects, documentSize: Size(widest + 2 * gap, y));
   }
 
   void fitPage() {
@@ -116,7 +285,10 @@ class DocumentPaneState extends State<DocumentPane> {
   }
 
   void _resized(Size size, Size? oldSize, PdfViewerController controller) {
-    if (oldSize != null && size != oldSize) _later(fitPage);
+    // While scrolling, the next tick adjusts to the new size by itself.
+    if (oldSize != null && size != oldSize && !_ticker.isActive) {
+      _later(fitPage);
+    }
   }
 
   void _pageChanged(int? page) {
@@ -146,17 +318,26 @@ class DocumentPaneState extends State<DocumentPane> {
     }
     final params = PdfViewerParams(
       pageAnchor: PdfPageAnchor.all,
+      layoutPages: _onePageAtATime,
+      // The wheel turns pages (see _wheel) instead of scrolling.
+      scrollByMouseWheel: 0,
       onViewerReady: _ready,
       onViewSizeChanged: _resized,
       onPageChanged: _pageChanged,
       // The lesson screen handles the keyboard.
       keyHandlerParams: const PdfViewerKeyHandlerParams(enabled: false),
     );
-    return local != null
-        ? PdfViewer.file(local,
-            controller: _pdf, params: params, initialPageNumber: _page)
-        : PdfViewer.uri(uri,
-            controller: _pdf, params: params, initialPageNumber: _page);
+    return Listener(
+      onPointerSignal: _wheel,
+      onPointerDown: _pointerDown,
+      onPointerUp: _pointerUp,
+      onPointerCancel: (e) => _fingers.remove(e.pointer),
+      child: local != null
+          ? PdfViewer.file(local,
+              controller: _pdf, params: params, initialPageNumber: _page)
+          : PdfViewer.uri(uri,
+              controller: _pdf, params: params, initialPageNumber: _page),
+    );
   }
 
   @override
@@ -167,6 +348,30 @@ class DocumentPaneState extends State<DocumentPane> {
     return Stack(
       children: [
         Positioned.fill(child: _viewer()),
+        if (_autoscrollOpen) ...[
+          // Where we are in the page.
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: LinearProgressIndicator(value: _through),
+          ),
+          Positioned(
+            bottom: 60,
+            left: 8,
+            right: 8,
+            child: Center(
+              child: AutoscrollBar(
+                settings: _scroll,
+                running: _ticker.isActive,
+                beat: _beats.floor(),
+                onToggle: toggleAutoscroll,
+                onChanged: _setScroll,
+                onClose: _closeAutoscroll,
+              ),
+            ),
+          ),
+        ],
         Positioned(
           bottom: 8,
           left: 0,
@@ -199,6 +404,15 @@ class DocumentPaneState extends State<DocumentPane> {
                     onPressed: fitPage,
                     icon: const Icon(Icons.fit_screen),
                   ),
+                  if (!_isImage)
+                    IconButton(
+                      tooltip: 'Autoscroll (A)',
+                      isSelected: _autoscrollOpen,
+                      onPressed: () => _autoscrollOpen
+                          ? _closeAutoscroll()
+                          : setState(() => _autoscrollOpen = true),
+                      icon: const Icon(Icons.slow_motion_video),
+                    ),
                 ],
               ),
             ),

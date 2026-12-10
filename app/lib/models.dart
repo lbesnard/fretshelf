@@ -181,6 +181,17 @@ class Chapter {
       );
 }
 
+/// The chapter start to jump to from [position], in seconds, or null.
+/// [chapters] must be sorted. Going back within two seconds of a chapter's
+/// start goes to the one before, so repeated presses keep moving.
+double? adjacentChapter(List<Chapter> chapters, double position,
+    {required bool forward}) {
+  final starts = chapters.map((c) => c.start);
+  return forward
+      ? starts.where((s) => s > position + 0.5).firstOrNull
+      : starts.where((s) => s < position - 2).lastOrNull;
+}
+
 enum LibraryFilter { all, favourites, recent, downloaded }
 
 List<LessonSummary> filterLessons(

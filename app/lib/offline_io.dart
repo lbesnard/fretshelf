@@ -47,7 +47,10 @@ class Offline {
     return Directory('${root.path}/lessons/$lessonId');
   }
 
-  Future<void> download(Lesson lesson, void Function(String) onStatus) async {
+  /// [quality] ('720', '480' or '360') downloads smaller copies of the
+  /// videos, converted by the server. Null keeps the originals.
+  Future<void> download(Lesson lesson, void Function(String) onStatus,
+      {String? quality}) async {
     final folder = await _folder(lesson.id);
     await folder.create(recursive: true);
     final files = <String, String>{};
@@ -58,16 +61,23 @@ class Offline {
       final item = wanted[n];
       final step = '${n + 1}/${wanted.length}';
       var extension = item.path.split('.').last.toLowerCase();
+      final smaller = item.kind == 'video' ? quality : null;
       if (item.isMedia) {
-        final info = await api.call('GET', '/items/${item.id}') as Map;
-        if (info['mode'] != 'direct') {
+        var convert = smaller != null;
+        var state = 'needed';
+        if (!convert) {
+          final info = await api.call('GET', '/items/${item.id}') as Map;
+          convert = info['mode'] != 'direct';
+          state = (info['status'] as Map)['state'] as String;
+        }
+        if (convert) {
           extension = 'mp4';
-          var state = (info['status'] as Map)['state'];
+          final prepare = '/items/${item.id}/prepare'
+              '${smaller == null ? '' : '?quality=$smaller'}';
           while (state != 'ready') {
             onStatus('Converting $step…');
-            final status =
-                await api.call('POST', '/items/${item.id}/prepare') as Map;
-            state = status['state'];
+            final status = await api.call('POST', prepare) as Map;
+            state = status['state'] as String;
             if (state == 'failed') {
               throw ApiException(500, 'Could not convert ${item.title}');
             }
@@ -77,12 +87,13 @@ class Offline {
           }
         }
       }
-      final target = File('${folder.path}/${item.id}.$extension');
+      final suffix = smaller == null ? '' : '-$smaller';
+      final target = File('${folder.path}/${item.id}$suffix.$extension');
       if (!target.existsSync()) {
         onStatus('Downloading $step…');
         final partial = File('${target.path}.part');
-        final response = await http.Client()
-            .send(http.Request('GET', api.fileUri(item.id)));
+        final response = await http.Client().send(
+            http.Request('GET', api.fileUri(item.id, quality: smaller)));
         if (response.statusCode != 200) {
           throw ApiException(response.statusCode, 'Download failed');
         }

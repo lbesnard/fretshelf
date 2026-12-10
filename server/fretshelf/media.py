@@ -12,6 +12,13 @@ from pathlib import Path
 _DIRECT_AUDIO = {".mp3", ".m4a", ".ogg", ".wav", ".flac", ".aac"}
 _MP4_FAMILY = {".mp4", ".m4v", ".mov"}
 
+# Smaller copies for downloading to a phone: height, video and audio bitrate caps.
+QUALITIES = {
+    "720": (720, 2000, 128),
+    "480": (480, 1000, 96),
+    "360": (360, 600, 96),
+}
+
 
 def probe(path: Path) -> dict:
     result = subprocess.run(
@@ -71,7 +78,14 @@ def ffmpeg_command(source: Path, kind: str, mode: str, target: Path) -> list[str
         return base + ["-i", str(source), "-vn", "-c:a", "aac", "-b:a", "192k", "-f", "mp4", str(target)]
     inputs = ["-i", str(source)]
     maps = ["-map", "0:v:0", "-map", "0:a:0?", "-map_chapters", "0"]
-    if mode == "remux":
+    if mode in QUALITIES:
+        height, video_rate, audio_rate = QUALITIES[mode]
+        # Never scales up; both sides must be even for H.264.
+        scale = f"yadif=deint=interlaced,scale=-2:'trunc(min({height},ih)/2)*2'"
+        codec = ["-vf", scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                 "-maxrate", f"{video_rate}k", "-bufsize", f"{video_rate * 2}k",
+                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", f"{audio_rate}k"]
+    elif mode == "remux":
         codec = ["-c", "copy"]
     else:
         deinterlace = "yadif=deint=interlaced,scale=trunc(iw/2)*2:trunc(ih/2)*2"
