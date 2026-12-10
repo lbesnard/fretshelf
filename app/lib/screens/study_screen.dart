@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../downloads.dart';
 import '../fullscreen.dart';
 import '../models.dart';
 import '../offline.dart';
@@ -18,11 +19,13 @@ class StudyScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.offline,
+    required this.downloads,
     required this.lesson,
   });
 
   final Api api;
   final Offline offline;
+  final Downloads downloads;
   final Lesson lesson;
 
   @override
@@ -49,11 +52,16 @@ class _StudyScreenState extends State<StudyScreen> {
   int _track = 0;
   int _document = 0;
   bool _autoPlay = false;
-  String? _downloading;
+  String? get _downloading => widget.downloads.status(widget.lesson.id);
+
+  void _redraw() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
+    widget.downloads.addListener(_redraw);
     final view = WidgetsBinding.instance.platformDispatcher.views.first;
     final portrait = view.physicalSize.height > view.physicalSize.width;
     final saved = widget.api.prefs.getInt('view_mode') ??
@@ -77,6 +85,7 @@ class _StudyScreenState extends State<StudyScreen> {
 
   @override
   void dispose() {
+    widget.downloads.removeListener(_redraw);
     _stopListening();
     if (_fullscreen) setFullscreen(false);
     super.dispose();
@@ -281,6 +290,7 @@ class _StudyScreenState extends State<StudyScreen> {
   Future<void> _toggleDownload() async {
     final id = widget.lesson.id;
     if (widget.offline.lessonIds.contains(id)) {
+      if (!await confirmRemoveDownload(context, widget.lesson.title)) return;
       await widget.offline.remove(id);
       if (mounted) setState(() {});
       return;
@@ -291,16 +301,7 @@ class _StudyScreenState extends State<StudyScreen> {
       if (choice == null || !mounted) return;
       if (choice != 'original') quality = choice;
     }
-    try {
-      await widget.offline.download(widget.lesson, (status) {
-        if (mounted) setState(() => _downloading = status);
-      }, quality: quality);
-      if (mounted) _message('Saved for offline use');
-    } catch (e) {
-      if (mounted) _message('Download failed: $e');
-    } finally {
-      if (mounted) setState(() => _downloading = null);
-    }
+    await widget.downloads.start(widget.lesson, quality: quality);
   }
 
   static const _shortcuts = [

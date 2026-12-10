@@ -1,4 +1,4 @@
-# FretShelf
+# <img src="docs/icon.svg" width="48" height="48" alt="" align="top"> FretShelf
 
 A self-hosted home for the guitar lessons you own: videos, audio, PDF tabs.
 Web app and Android app, with offline downloads.

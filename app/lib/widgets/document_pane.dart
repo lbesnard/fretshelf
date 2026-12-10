@@ -11,6 +11,7 @@ import '../models.dart';
 import '../offline.dart';
 import 'autoscroll_bar.dart';
 import 'page_bookmarks.dart';
+import 'page_scrubber.dart';
 
 /// A PDF or scanned page, fitted to the pane. Remembers the page you were on.
 class DocumentPane extends StatefulWidget {
@@ -74,6 +75,16 @@ class DocumentPaneState extends State<DocumentPane>
 
   void addBookmark() {
     if (!_isImage) _bookmarks.add(context, _page);
+  }
+
+  Future<void> _askPage() async {
+    final typed = await askName(context,
+        title: 'Go to page (1–$_pages)',
+        initial: '$_page',
+        action: 'Go',
+        keyboard: TextInputType.number);
+    final page = int.tryParse(typed?.trim() ?? '');
+    if (page != null && mounted) showPage(page.clamp(1, _pages));
   }
 
   @override
@@ -429,6 +440,15 @@ class DocumentPaneState extends State<DocumentPane>
     return Stack(
       children: [
         Positioned.fill(child: _viewer()),
+        if (!_isImage && _pages > 5)
+          Positioned(
+            top: 8,
+            bottom: 64,
+            right: 0,
+            // Wide enough for the page number shown beside the handle.
+            width: 160,
+            child: PageScrubber(page: _page, pages: _pages, onJump: showPage),
+          ),
         if (_autoscrollOpen) ...[
           // Where we are in the page.
           Positioned(
@@ -475,7 +495,11 @@ class DocumentPaneState extends State<DocumentPane>
                       onPressed: _canGoBack ? previousPage : null,
                       icon: const Icon(Icons.chevron_left),
                     ),
-                  if (_pages > 1) Text('$_page / $_pages'),
+                  if (_pages > 1)
+                    TextButton(
+                      onPressed: _askPage,
+                      child: Text('$_page / $_pages'),
+                    ),
                   if (turnable)
                     IconButton(
                       tooltip: 'Next page (→)',
