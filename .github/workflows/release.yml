@@ -69,14 +69,15 @@ jobs:
           cd app && flutter build apk --release
           cp build/app/outputs/flutter-apk/app-release.apk ../fretshelf-${{ steps.bump.outputs.version }}.apk
 
-      - name: Commit and tag
+      # The Dockerfile pulls the large Flutter image, which doesn't fit next to
+      # the SDKs and APK build output already on the runner.
+      - name: Free disk space
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add pyproject.toml server/fretshelf/__init__.py app/pubspec.yaml
-          git commit -m "chore: release v${{ steps.bump.outputs.version }}"
-          git tag "v${{ steps.bump.outputs.version }}"
-          git push origin HEAD "v${{ steps.bump.outputs.version }}"
+          df -h /
+          rm -rf app/build "$HOME/.gradle/caches"
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          docker system prune -af
+          df -h /
 
       - uses: docker/login-action@v3
         with:
@@ -90,6 +91,15 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ steps.bump.outputs.version }}
+
+      - name: Commit and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add pyproject.toml server/fretshelf/__init__.py app/pubspec.yaml
+          git commit -m "chore: release v${{ steps.bump.outputs.version }}"
+          git tag "v${{ steps.bump.outputs.version }}"
+          git push origin HEAD "v${{ steps.bump.outputs.version }}"
 
       - name: Create GitHub release
         env:
