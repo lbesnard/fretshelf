@@ -60,10 +60,7 @@ class Pane extends StatelessWidget {
 
   Widget _picker() {
     if (files.isEmpty) return const SizedBox.shrink();
-    if (files.length == 1) {
-      return Text(files.first.label,
-          maxLines: 1, overflow: TextOverflow.ellipsis);
-    }
+    if (files.length == 1) return _name(files.first);
     return DropdownButtonHideUnderline(
       child: DropdownButton<int>(
         isExpanded: true,
@@ -74,13 +71,21 @@ class Pane extends StatelessWidget {
         },
         items: [
           for (final (n, file) in files.indexed)
-            DropdownMenuItem(
-              value: n,
-              child: Text(file.label,
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-            ),
+            DropdownMenuItem(value: n, child: _name(file)),
         ],
       ),
     );
   }
+
+  /// The file's name, with its type on the far right.
+  Widget _name(LessonItem file) => Row(
+        children: [
+          Expanded(
+            child: Text(file.label,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+          const SizedBox(width: 8),
+          Text(file.format, style: const TextStyle(fontSize: 12)),
+        ],
+      );
 }

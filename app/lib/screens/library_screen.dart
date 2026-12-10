@@ -111,6 +111,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return Icons.description_outlined;
   }
 
+  /// The cover, or an icon while it loads and when there is none.
+  Widget _cover(LessonSummary lesson) {
+    final icon = Center(child: Icon(_icon(lesson.kinds)));
+    return SizedBox(
+      width: 40,
+      height: 56,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: Image.network(
+          widget.api.coverUri(lesson.id).toString(),
+          fit: BoxFit.cover,
+          frameBuilder: (_, image, frame, __) => frame == null ? icon : image,
+          errorBuilder: (_, __, ___) => icon,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final categories = {for (final l in _lessons) l.category}
@@ -215,7 +233,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         itemBuilder: (context, index) {
                           final lesson = shown[index];
                           return ListTile(
-                            leading: Icon(_icon(lesson.kinds)),
+                            leading: _cover(lesson),
                             title: Text(lesson.title),
                             subtitle: Text([
                               if (lesson.artist.isNotEmpty) lesson.artist,

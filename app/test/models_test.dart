@@ -68,6 +68,23 @@ void main() {
     expect(adjacentChapter(const [], 5, forward: false), null);
   });
 
+  test('file format from the name', () {
+    LessonItem item(String path, String kind) => LessonItem(
+        id: 'i', path: path, kind: kind, title: 't', section: '');
+    expect(item('a/b.mp4', 'video').format, 'MP4');
+    expect(item('a/Vol. 1/clip.AVI', 'video').format, 'AVI');
+    expect(item('a/VIDEO_TS/VTS_01_1.VOB', 'dvd').format, 'DVD');
+  });
+
+  test('conversion progress message', () {
+    expect(conversionText({'state': 'queued'}),
+        'Waiting for another conversion…');
+    expect(conversionText({'state': 'running', 'progress': 0.425, 'eta': 150}),
+        'Converting… 42%, about 3 min left');
+    expect(conversionText({'state': 'running', 'progress': 0.9, 'eta': 20}),
+        'Converting… 90%, about 20 s left');
+  });
+
   test('formatTime', () {
     expect(formatTime(const Duration(seconds: 65)), '01:05');
     expect(formatTime(const Duration(hours: 1, seconds: 5)), '1:00:05');

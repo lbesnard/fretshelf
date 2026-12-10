@@ -306,10 +306,11 @@ class _StudyScreenState extends State<StudyScreen> {
   static const _shortcuts = [
     ('Space', 'Play / pause'),
     ('\u2190  \u2192', 'Previous / next PDF page\n(video only view: skip 5 s)'),
-    ('J  L', 'Video back / forward 5 s'),
+    ('H  L', 'Video back / forward 5 s'),
     ('C', 'Add a chapter here'),
+    ('B', 'Bookmark this PDF page'),
     ('A', 'Start / pause PDF autoscroll'),
-    ('\u2191  \u2193', 'Autoscroll faster / slower'),
+    ('K  J', 'Autoscroll faster / slower\n(or \u2191  \u2193)'),
     ('S', 'Swap video and PDF'),
     ('F', 'Full screen'),
     ('?', 'Show this list'),
@@ -360,6 +361,8 @@ class _StudyScreenState extends State<StudyScreen> {
             ListTile(
               leading: Icon(icon),
               title: Text(item.label),
+              trailing:
+                  Text(item.format, style: const TextStyle(fontSize: 12)),
               selected: selected,
               onTap: () {
                 Navigator.pop(context);
@@ -474,6 +477,11 @@ class _StudyScreenState extends State<StudyScreen> {
         const CharacterActivator('?'): _showShortcuts,
         const SingleActivator(LogicalKeyboardKey.keyA): () =>
             _viewer?.currentState?.toggleAutoscroll(),
+        // Vim style: K is up (faster), J is down (slower).
+        const SingleActivator(LogicalKeyboardKey.keyK): () =>
+            _viewer?.currentState?.changeTempo(5),
+        const SingleActivator(LogicalKeyboardKey.keyJ): () =>
+            _viewer?.currentState?.changeTempo(-5),
         const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
             _viewer?.currentState?.changeTempo(5),
         const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
@@ -482,11 +490,13 @@ class _StudyScreenState extends State<StudyScreen> {
             _player?.currentState?.togglePlay(),
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _arrow(-1),
         const SingleActivator(LogicalKeyboardKey.arrowRight): () => _arrow(1),
-        const SingleActivator(LogicalKeyboardKey.keyJ): () =>
+        const SingleActivator(LogicalKeyboardKey.keyH): () =>
             _player?.currentState?.skip(-5),
         const SingleActivator(LogicalKeyboardKey.keyL): () =>
             _player?.currentState?.skip(5),
         const SingleActivator(LogicalKeyboardKey.keyF): _toggleFullscreen,
+        const SingleActivator(LogicalKeyboardKey.keyB): () =>
+            _viewer?.currentState?.addBookmark(),
         const SingleActivator(LogicalKeyboardKey.keyC): () =>
             _player?.currentState?.addChapter(),
         const SingleActivator(LogicalKeyboardKey.escape): () {
@@ -557,11 +567,11 @@ class _StudyScreenState extends State<StudyScreen> {
                           ButtonSegment(
                               value: ViewMode.video,
                               icon: Icon(Icons.movie_outlined),
-                              tooltip: 'Video only'),
+                              tooltip: 'Video only (S swaps)'),
                           ButtonSegment(
                               value: ViewMode.document,
                               icon: Icon(Icons.description_outlined),
-                              tooltip: 'PDF only'),
+                              tooltip: 'PDF only (S swaps)'),
                           ButtonSegment(
                               value: ViewMode.sideBySide,
                               icon: Icon(Icons.vertical_split),

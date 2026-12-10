@@ -64,6 +64,10 @@ class Api extends ChangeNotifier {
         if (quality != null) 'quality': quality,
       });
 
+  /// The lesson's cover picture. Lessons without one give a 404.
+  Uri coverUri(String lessonId) => _uri('/lessons/$lessonId/cover')
+      .replace(queryParameters: {'token': token ?? ''});
+
   Future<dynamic> call(String method, String path, [Object? body]) async {
     final request = http.Request(method, _uri(path));
     if (token != null) request.headers['Authorization'] = 'Bearer $token';

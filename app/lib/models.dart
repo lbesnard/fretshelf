@@ -62,6 +62,13 @@ class LessonItem {
 
   String get label => section.isEmpty ? title : '$section · $title';
 
+  /// The file type, such as MP4 or AVI.
+  String get format {
+    if (kind == 'dvd') return 'DVD';
+    final dot = path.lastIndexOf('.');
+    return dot < 0 ? '' : path.substring(dot + 1).toUpperCase();
+  }
+
   factory LessonItem.fromJson(Map<String, dynamic> json) => LessonItem(
         id: json['id'] as String,
         path: json['path'] as String,
@@ -190,6 +197,18 @@ double? adjacentChapter(List<Chapter> chapters, double position,
   return forward
       ? starts.where((s) => s > position + 0.5).firstOrNull
       : starts.where((s) => s < position - 2).lastOrNull;
+}
+
+/// What to show while the server converts a file, from its status reply.
+String conversionText(Map<dynamic, dynamic> status) {
+  if (status['state'] == 'queued') return 'Waiting for another conversion…';
+  final done = status['progress'] as num?;
+  if (done == null) return 'Converting…';
+  final percent = '${(done * 100).floor()}%';
+  final eta = status['eta'] as num?;
+  if (eta == null) return 'Converting… $percent';
+  final left = eta < 60 ? '${eta.round()} s' : '${(eta / 60).ceil()} min';
+  return 'Converting… $percent, about $left left';
 }
 
 enum LibraryFilter { all, favourites, recent, downloaded }
