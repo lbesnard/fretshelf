@@ -307,6 +307,7 @@ class _StudyScreenState extends State<StudyScreen> {
     ('Space', 'Play / pause'),
     ('\u2190  \u2192', 'Previous / next PDF page\n(video only view: skip 5 s)'),
     ('H  L', 'Video back / forward 5 s'),
+    ('M', 'Mute / unmute'),
     ('C', 'Add a chapter here'),
     ('B', 'Bookmark this PDF page'),
     ('A', 'Start / pause PDF autoscroll'),
@@ -495,6 +496,8 @@ class _StudyScreenState extends State<StudyScreen> {
         const SingleActivator(LogicalKeyboardKey.keyL): () =>
             _player?.currentState?.skip(5),
         const SingleActivator(LogicalKeyboardKey.keyF): _toggleFullscreen,
+        const SingleActivator(LogicalKeyboardKey.keyM): () =>
+            _player?.currentState?.toggleMute(),
         const SingleActivator(LogicalKeyboardKey.keyB): () =>
             _viewer?.currentState?.addBookmark(),
         const SingleActivator(LogicalKeyboardKey.keyC): () =>

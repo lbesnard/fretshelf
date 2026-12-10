@@ -4,12 +4,15 @@ The library is read-only, so converted files go to the cache folder.
 """
 
 import json
+import logging
 import queue
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
+
+log = logging.getLogger("fretshelf")
 
 _DIRECT_AUDIO = {".mp3", ".m4a", ".ogg", ".wav", ".flac", ".aac"}
 _MP4_FAMILY = {".mp4", ".m4v", ".mov"}
@@ -164,6 +167,8 @@ class Converter:
             item_id, source, kind, mode = self._jobs.get()
             self._set(item_id, state="running")
             partial = self.cache / f"{item_id}.part"
+            started = time.monotonic()
+            log.info("Converting (%s): %s", mode, source)
             try:
                 self.cache.mkdir(parents=True, exist_ok=True)
                 duration = float(probe(source).get("format", {}).get("duration") or 0)
@@ -173,6 +178,8 @@ class Converter:
                 )
                 partial.replace(self.target(item_id))
                 self._set(item_id, state="ready")
+                log.info("Converted in %.0f s: %s", time.monotonic() - started, source)
             except Exception as error:  # report to the user, keep the worker alive
+                log.error("Conversion failed: %s: %s", source, error)
                 partial.unlink(missing_ok=True)
                 self._set(item_id, state="failed", error=str(error))

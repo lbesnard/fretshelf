@@ -1,10 +1,13 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api.dart';
 import '../models.dart';
 import '../offline.dart';
+import '../tree.dart';
 import '../widgets/theme_button.dart';
 import 'folders_screen.dart';
 import 'study_screen.dart';
@@ -26,6 +29,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String? _category;
   bool _loading = true;
   bool _isOffline = false;
+  late bool _tree = widget.api.prefs.getBool('tree_view') ?? false;
+  late final Set<String> _openFolders =
+      (widget.api.prefs.getStringList('open_folders') ?? []).toSet();
 
   @override
   void initState() {
@@ -111,12 +117,141 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return Icons.description_outlined;
   }
 
+  void _toggleFolder(String path) {
+    setState(() {
+      if (!_openFolders.remove(path)) _openFolders.add(path);
+    });
+    widget.api.prefs.setStringList('open_folders', _openFolders.toList());
+  }
+
+  /// Right-click or long-press in the tree: change how a folder is read.
+  Future<void> _folderMenu(TreeRow row, Offset position) async {
+    if (!widget.api.isAdmin || _isOffline) return;
+    final screen = MediaQuery.sizeOf(context);
+    final rule = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(position.dx, position.dy,
+          screen.width - position.dx, screen.height - position.dy),
+      items: [
+        PopupMenuItem(
+            enabled: false,
+            child: Text(row.name, overflow: TextOverflow.ellipsis)),
+        if (row.lesson == null)
+          const PopupMenuItem(
+              value: 'lesson', child: Text('Make this one lesson')),
+        const PopupMenuItem(
+            value: 'collection', child: Text('Split into separate lessons')),
+        const PopupMenuItem(value: 'ignore', child: Text('Hide')),
+        const PopupMenuItem(value: 'auto', child: Text('Automatic')),
+      ],
+    );
+    if (rule == null || !mounted) return;
+    _message('Updating library…');
+    try {
+      await widget.api.call('PUT', '/folders/rule',
+          {'path': row.path, 'rule': rule == 'auto' ? null : rule});
+      await _load();
+      if (mounted) {
+        _message(rule == 'ignore'
+            ? 'Hidden. Bring it back from Organise folders.'
+            : 'Done');
+      }
+    } catch (e) {
+      if (mounted) _message('$e');
+    }
+  }
+
+  Widget _treeLine(TreeRow row) {
+    final lesson = row.lesson;
+    final indent = row.depth * 24.0;
+    final line = lesson != null
+        ? _lessonLine(lesson, indent: indent + 28, coverWidth: 48)
+        : InkWell(
+            onTap: () => _toggleFolder(row.path),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(12 + indent, 12, 12, 12),
+              child: Row(
+                children: [
+                  Icon(row.expanded
+                      ? Icons.expand_more
+                      : Icons.chevron_right),
+                  const SizedBox(width: 4),
+                  Icon(row.expanded ? Icons.folder_open : Icons.folder),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: Text(row.name,
+                          style: Theme.of(context).textTheme.titleMedium)),
+                  Text('${row.count}'),
+                ],
+              ),
+            ),
+          );
+    return MouseRegion(
+      // Keep the browser's own menu away from our right-click.
+      onEnter: (_) {
+        if (kIsWeb) BrowserContextMenu.disableContextMenu();
+      },
+      onExit: (_) {
+        if (kIsWeb) BrowserContextMenu.enableContextMenu();
+      },
+      child: GestureDetector(
+        onSecondaryTapUp: (d) => _folderMenu(row, d.globalPosition),
+        onLongPressStart: (d) => _folderMenu(row, d.globalPosition),
+        child: line,
+      ),
+    );
+  }
+
+  /// A lesson with a large cover.
+  Widget _lessonLine(LessonSummary lesson,
+      {double indent = 0, double coverWidth = 76}) {
+    final text = Theme.of(context).textTheme;
+    return InkWell(
+      onTap: () => _open(lesson),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(12 + indent, 8, 8, 8),
+        child: Row(
+          children: [
+            _cover(lesson, coverWidth),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(lesson.title, style: text.titleMedium),
+                  const SizedBox(height: 4),
+                  Text(
+                    [
+                      if (lesson.artist.isNotEmpty) lesson.artist,
+                      lesson.category.replaceAll('_', ' '),
+                    ].join(' · '),
+                    style: text.bodyMedium,
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Favourite',
+              icon: Icon(
+                  lesson.favourite ? Icons.favorite : Icons.favorite_border),
+              color: lesson.favourite ? Colors.redAccent : null,
+              onPressed: () => _toggleFavourite(lesson),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// The cover, or an icon while it loads and when there is none.
-  Widget _cover(LessonSummary lesson) {
-    final icon = Center(child: Icon(_icon(lesson.kinds)));
+  Widget _cover(LessonSummary lesson, double width) {
+    final icon = ColoredBox(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: Center(child: Icon(_icon(lesson.kinds), size: width / 2)),
+    );
     return SizedBox(
-      width: 40,
-      height: 56,
+      width: width,
+      height: width * 1.4,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(4),
         child: Image.network(
@@ -142,10 +277,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
       filter: _filter,
       downloaded: _offline.lessonIds,
     );
+    // Searching or filtering opens every folder, so matches are visible.
+    final rows = _tree
+        ? treeRows(shown, _openFolders,
+            openAll: _query.isNotEmpty || _filter != LibraryFilter.all)
+        : const <TreeRow>[];
     return Scaffold(
       appBar: AppBar(
         title: Text(_isOffline ? 'FretShelf (offline)' : 'FretShelf'),
         actions: [
+          IconButton(
+              tooltip: _tree ? 'List view' : 'Folder view',
+              onPressed: () {
+                setState(() => _tree = !_tree);
+                widget.api.prefs.setBool('tree_view', _tree);
+              },
+              icon: Icon(_tree ? Icons.view_list : Icons.account_tree)),
           ThemeButton(api: widget.api),
           IconButton(
               tooltip: 'Refresh',
@@ -229,27 +376,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 : shown.isEmpty
                     ? const Center(child: Text('No lessons here'))
                     : ListView.builder(
-                        itemCount: shown.length,
-                        itemBuilder: (context, index) {
-                          final lesson = shown[index];
-                          return ListTile(
-                            leading: _cover(lesson),
-                            title: Text(lesson.title),
-                            subtitle: Text([
-                              if (lesson.artist.isNotEmpty) lesson.artist,
-                              lesson.category.replaceAll('_', ' '),
-                            ].join(' · ')),
-                            trailing: IconButton(
-                              tooltip: 'Favourite',
-                              icon: Icon(lesson.favourite
-                                  ? Icons.favorite
-                                  : Icons.favorite_border),
-                              color: lesson.favourite ? Colors.redAccent : null,
-                              onPressed: () => _toggleFavourite(lesson),
-                            ),
-                            onTap: () => _open(lesson),
-                          );
-                        },
+                        itemCount: _tree ? rows.length : shown.length,
+                        itemBuilder: (context, index) => _tree
+                            ? _treeLine(rows[index])
+                            : _lessonLine(shown[index]),
                       ),
           ),
         ],

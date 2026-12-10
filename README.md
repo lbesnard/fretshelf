@@ -39,6 +39,12 @@ it offline.
 Set `FRETSHELF_BEHIND_PROXY=1` and use the labels in
 `docker-compose.example.yml`.
 
+## Logs
+
+`docker logs -f fretshelf` shows requests, scans, conversions, cover progress
+and errors. Set `FRETSHELF_LOG_LEVEL=DEBUG` to also see every cover and
+progress request.
+
 ## Upgrades
 
 Accounts, logins, favourites, progress and chapters live in `./data`. Keep that

@@ -37,8 +37,11 @@ def pick_cover(items: list[dict]) -> dict | None:
     return pdf or (by_depth[0] if by_depth else None)
 
 
-def make_thumbnail(source: Path, kind: str, target: Path) -> None:
-    with _lock:
+def make_thumbnail(source: Path, kind: str, target: Path, wait: float = -1) -> bool:
+    """False if another cover was still being made after `wait` seconds."""
+    if not _lock.acquire(timeout=wait):
+        return False
+    try:
         if kind == "pdf":
             document = pypdfium2.PdfDocument(source)
             try:
@@ -54,3 +57,6 @@ def make_thumbnail(source: Path, kind: str, target: Path) -> None:
         partial = target.with_suffix(".part")
         image.save(partial, "JPEG", quality=80)
         partial.replace(target)
+        return True
+    finally:
+        _lock.release()

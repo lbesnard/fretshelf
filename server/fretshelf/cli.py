@@ -1,10 +1,11 @@
 import argparse
 import getpass
+import logging
 import os
 import sys
 from pathlib import Path
 
-from . import auth
+from . import __version__, auth
 from .config import Config
 from .db import Database
 from .dvd import convert_library
@@ -12,11 +13,40 @@ from .library import LibraryUnavailable, rescan
 from .scanner import parse_tree_listing, scan_paths
 
 
+log = logging.getLogger("fretshelf")
+
+
+def setup_logging() -> None:
+    """FRETSHELF_LOG_LEVEL=DEBUG also shows every cover and progress request."""
+    level = os.environ.get("FRETSHELF_LOG_LEVEL", "INFO").upper()
+    logging.basicConfig(format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    log.setLevel(level if level in ("DEBUG", "INFO", "WARNING", "ERROR") else "INFO")
+
+
+def check_writable(folder: Path) -> bool:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        probe = folder / ".write-test"
+        probe.touch()
+        probe.unlink()
+        return True
+    except OSError:
+        user = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "the server's user"
+        log.error("Cannot write to %s. Fix it on the host with: sudo chown -R %s <the folder mounted there>",
+                  folder, user)
+        return False
+
+
 def serve(config: Config, host: str, port: int) -> None:
     from waitress import serve as run
 
     from .webapp import create_app
 
+    setup_logging()
+    log.info("FretShelf %s starting. Library %s, data %s, cache %s",
+             __version__, config.library, config.data, config.cache)
+    check_writable(config.data)
+    check_writable(config.cache)
     app = create_app(config)
     db = app.extensions["fretshelf_db"]
     admin = os.environ.get("FRETSHELF_ADMIN_USER")
@@ -24,15 +54,19 @@ def serve(config: Config, host: str, port: int) -> None:
     # Only used to bootstrap: it never overwrites an existing account.
     if admin and password and not db.one("SELECT 1 FROM users"):
         auth.set_user(db, admin, password, admin=True)
-        print(f"Created admin account '{admin}'")
+        log.info("Created admin account '%s'", admin)
     if not db.one("SELECT 1 FROM users"):
-        print("No accounts yet. Run: fretshelf user <name> --admin")
+        log.warning("No accounts yet. Run: fretshelf user <name> --admin")
     if not db.one("SELECT 1 FROM lessons"):
         try:
-            print(f"Found {rescan(config, db)} lessons")
+            rescan(config, db)
         except LibraryUnavailable as error:
-            print(error, file=sys.stderr)
-    run(app, host=host, port=port, threads=16)
+            log.error("%s", error)
+    log.info("%d lessons. Listening on port %d",
+             db.one("SELECT count(*) AS n FROM lessons")["n"], port)
+    app.extensions["fretshelf_warm_covers"]()
+    # Browsers open many connections at once for covers; the default is 100.
+    run(app, host=host, port=port, threads=16, connection_limit=1000)
 
 
 def main(argv=None) -> None:

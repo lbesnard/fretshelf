@@ -213,6 +213,32 @@ def test_cover(app, config):
     assert app.test_client().get(url).status_code == 401
 
 
+def test_covers_are_made_ahead_of_time(app, config):
+    Image.new("RGB", (40, 40), "blue").save(config.library / "SG" / "Artist - Tune" / "cover.jpg")
+    rescan(config, app.extensions["fretshelf_db"])
+    app.extensions["fretshelf_warm_covers"]()
+    for _ in range(100):
+        if list((config.cache / "covers").glob("*.jpg")):
+            break
+        time.sleep(0.05)
+    assert len(list((config.cache / "covers").glob("*.jpg"))) == 1
+
+
+def test_request_log_has_no_token(app, caplog):
+    client, headers = login(app)
+    token = headers["Authorization"].split()[1]
+    with caplog.at_level("DEBUG", logger="fretshelf"):
+        client.get(f"/api/lessons?token={token}")
+    assert "GET /api/lessons 200" in caplog.text
+    assert token not in caplog.text
+
+
+def test_rule_for_something_that_is_not_a_folder(app):
+    client, headers = login(app)
+    response = client.put("/api/folders/rule", json={"path": "SG/nope", "rule": "lesson"}, headers=headers)
+    assert response.status_code == 404
+
+
 def test_link_is_shared_and_survives_rescan(app, config):
     client, headers = login(app)
     lesson = first_lesson(client, headers)
