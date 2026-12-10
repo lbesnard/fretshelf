@@ -1,12 +1,11 @@
 {
-    "name": "fretshelf",
-    "short_name": "fretshelf",
+    "name": "FretShelf",
+    "short_name": "FretShelf",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#b84a17",
+    "theme_color": "#b84a17",
+    "description": "Your guitar lessons: video, audio and tabs.",
     "prefer_related_applications": false,
     "icons": [
         {
