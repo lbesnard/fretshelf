@@ -5,7 +5,11 @@ import '../models.dart';
 
 /// Asks for a short name. Returns null if cancelled.
 Future<String?> askName(BuildContext context,
-    {required String title, String initial = '', String? hint}) {
+    {required String title,
+    String initial = '',
+    String? hint,
+    String action = 'Save',
+    TextInputType? keyboard}) {
   final name = TextEditingController(text: initial)
     ..selection = TextSelection(baseOffset: 0, extentOffset: initial.length);
   return showDialog<String>(
@@ -15,6 +19,7 @@ Future<String?> askName(BuildContext context,
       content: TextField(
         controller: name,
         autofocus: true,
+        keyboardType: keyboard,
         decoration: InputDecoration(hintText: hint),
         onSubmitted: (v) => Navigator.pop(context, v),
       ),
@@ -24,7 +29,7 @@ Future<String?> askName(BuildContext context,
             child: const Text('Cancel')),
         FilledButton(
             onPressed: () => Navigator.pop(context, name.text),
-            child: const Text('Save')),
+            child: Text(action)),
       ],
     ),
   );

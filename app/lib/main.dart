@@ -3,6 +3,7 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'downloads.dart';
 import 'screens/library_screen.dart';
 import 'screens/login_screen.dart';
 
@@ -25,6 +26,7 @@ class FretShelfApp extends StatelessWidget {
         // A new navigator on login/logout, so no old screen stays on top.
         key: ValueKey(api.loggedIn),
         title: 'FretShelf',
+        scaffoldMessengerKey: messengerKey,
         theme: ThemeData(colorSchemeSeed: const Color(0xFFB5651D)),
         darkTheme: ThemeData(
           colorSchemeSeed: const Color(0xFFB5651D),

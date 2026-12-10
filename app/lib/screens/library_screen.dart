@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api.dart';
+import '../downloads.dart';
 import '../models.dart';
 import '../offline.dart';
 import '../tree.dart';
@@ -23,6 +24,7 @@ class LibraryScreen extends StatefulWidget {
 
 class _LibraryScreenState extends State<LibraryScreen> {
   late final Offline _offline = Offline(widget.api);
+  late final Downloads _downloads = Downloads(_offline);
   List<LessonSummary> _lessons = [];
   LibraryFilter _filter = LibraryFilter.all;
   String _query = '';
@@ -36,7 +38,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void initState() {
     super.initState();
+    _downloads.addListener(_redraw);
     _load();
+  }
+
+  void _redraw() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _downloads.removeListener(_redraw);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -92,8 +105,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
       return;
     }
     await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) =>
-          StudyScreen(api: widget.api, offline: _offline, lesson: lesson!),
+      builder: (_) => StudyScreen(
+          api: widget.api,
+          offline: _offline,
+          downloads: _downloads,
+          lesson: lesson!),
     ));
     await _load();
   }
@@ -202,6 +218,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  Future<void> _removeDownload(LessonSummary lesson) async {
+    if (!await confirmRemoveDownload(context, lesson.title)) return;
+    await _offline.remove(lesson.id);
+    _redraw();
+  }
+
   /// A lesson with a large cover.
   Widget _lessonLine(LessonSummary lesson,
       {double indent = 0, double coverWidth = 76}) {
@@ -227,9 +249,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ].join(' · '),
                     style: text.bodyMedium,
                   ),
+                  if (_downloads.status(lesson.id) case final status?)
+                    Text(status,
+                        style: text.bodySmall?.copyWith(
+                            color: Theme.of(context).colorScheme.primary)),
                 ],
               ),
             ),
+            if (_filter == LibraryFilter.downloaded)
+              IconButton(
+                tooltip: 'Remove download',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () => _removeDownload(lesson),
+              ),
             IconButton(
               tooltip: 'Favourite',
               icon: Icon(
