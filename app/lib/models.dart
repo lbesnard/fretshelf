@@ -7,6 +7,7 @@ class LessonSummary {
     required this.kinds,
     required this.favourite,
     this.lastOpened,
+    this.path = '',
   });
 
   final String id;
@@ -15,6 +16,9 @@ class LessonSummary {
   final String category;
   final List<String> kinds;
   bool favourite;
+
+  /// Folder path in the library, used by the tree view.
+  final String path;
   final int? lastOpened;
 
   factory LessonSummary.fromJson(Map<String, dynamic> json) => LessonSummary(
@@ -25,6 +29,7 @@ class LessonSummary {
         kinds: List<String>.from(json['kinds'] as List? ?? const []),
         favourite: json['favourite'] as bool? ?? false,
         lastOpened: json['last_opened'] as int?,
+        path: json['path'] as String? ?? '',
       );
 
   Map<String, dynamic> toJson() => {
@@ -35,6 +40,7 @@ class LessonSummary {
         'kinds': kinds,
         'favourite': favourite,
         'last_opened': lastOpened,
+        'path': path,
       };
 }
 
@@ -187,6 +193,14 @@ class Chapter {
         bookmarkId: json['id'] as int?,
       );
 }
+
+/// The file's own chapters plus the user's, in order. A user chapter at the
+/// same moment as one from the file replaces it: that is how renaming works.
+List<Chapter> mergeChapters(List<Chapter> fromFile, List<Chapter> own) => [
+      ...fromFile.where(
+          (f) => !own.any((o) => (o.start - f.start).abs() < 0.5)),
+      ...own,
+    ]..sort((a, b) => a.start.compareTo(b.start));
 
 /// The chapter start to jump to from [position], in seconds, or null.
 /// [chapters] must be sorted. Going back within two seconds of a chapter's

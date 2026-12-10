@@ -1,5 +1,6 @@
 from PIL import Image
 
+from fretshelf import covers
 from fretshelf.covers import make_thumbnail, pick_cover
 
 
@@ -29,3 +30,11 @@ def test_thumbnail_of_a_pdf_page(tmp_path):
     with Image.open(target) as thumb:
         assert thumb.width == 240
         assert thumb.getpixel((120, 150))[0] > 200
+
+
+def test_gives_up_when_another_cover_is_being_made(tmp_path):
+    source = tmp_path / "cover.jpg"
+    Image.new("RGB", (10, 10)).save(source)
+    with covers._lock:
+        assert make_thumbnail(source, "image", tmp_path / "t.jpg", wait=0.01) is False
+    assert make_thumbnail(source, "image", tmp_path / "t.jpg", wait=0.01) is True

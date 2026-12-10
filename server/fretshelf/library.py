@@ -1,3 +1,6 @@
+import logging
+import time
+
 from .config import Config
 from .db import Database
 from .scanner import list_files, scan_paths
@@ -7,7 +10,12 @@ class LibraryUnavailable(RuntimeError):
     pass
 
 
+log = logging.getLogger("fretshelf")
+
+
 def rescan(config: Config, db: Database) -> int:
+    started = time.monotonic()
+    log.info("Scanning %s", config.library)
     files = list_files(str(config.library))
     if not files:
         # Most likely an unmounted disk: keep the previous index.
@@ -28,4 +36,5 @@ def rescan(config: Config, db: Database) -> int:
                     for n, item in enumerate(lesson.items)
                 ],
             )
+    log.info("Scan done: %d files, %d lessons in %.1f s", len(files), len(lessons), time.monotonic() - started)
     return len(lessons)

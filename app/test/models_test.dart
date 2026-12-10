@@ -85,6 +85,16 @@ void main() {
         'Converting… 90%, about 20 s left');
   });
 
+  test('a renamed file chapter replaces the original', () {
+    final merged = mergeChapters([
+      Chapter(start: 0, title: 'Chapter 1'),
+      Chapter(start: 30, title: 'Chapter 2'),
+    ], [
+      Chapter(start: 30.2, title: 'Solo', bookmarkId: 1),
+    ]);
+    expect(merged.map((c) => c.title), ['Chapter 1', 'Solo']);
+  });
+
   test('formatTime', () {
     expect(formatTime(const Duration(seconds: 65)), '01:05');
     expect(formatTime(const Duration(hours: 1, seconds: 5)), '1:00:05');

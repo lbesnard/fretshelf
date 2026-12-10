@@ -1,6 +1,7 @@
 """HTTP API, and static hosting of the Flutter web app."""
 
 import functools
+import logging
 import os
 import threading
 import time
@@ -18,6 +19,8 @@ from .matching import MEDIA, suggest_links
 from .scanner import RULES
 
 COOKIE = "fretshelf_token"
+log = logging.getLogger("fretshelf")
+
 MAX_FAILURES = 10
 FAILURE_WINDOW = 300
 
@@ -72,6 +75,23 @@ def create_app(config: Config) -> Flask:
     def http_error(error):
         return jsonify(error=error.description), error.code
 
+    @app.before_request
+    def start_timer():
+        g.started = time.monotonic()
+
+    @app.after_request
+    def log_request(response):
+        path = request.path
+        if path != "/api/health":
+            # Frequent and uninteresting unless something goes wrong.
+            routine = path.endswith(("/cover", "/progress")) or not path.startswith("/api/")
+            level = logging.DEBUG if routine and response.status_code < 500 else logging.INFO
+            user = g.get("user")
+            log.log(level, "%s %s %s %dms %s", request.method, path, response.status_code,
+                    (time.monotonic() - g.get("started", time.monotonic())) * 1000,
+                    user["username"] if user else "-")
+        return response
+
     @app.after_request
     def cors(response):
         # Lets `flutter run -d chrome` talk to the API during development.
@@ -98,6 +118,7 @@ def create_app(config: Config) -> Flask:
         token = auth.login(db, str(data.get("username", "")), str(data.get("password", "")), remember)
         if not token:
             failures[who] = recent + [time.time()]
+            log.warning("Failed login for '%s' from %s", str(data.get("username", ""))[:50], who)
             abort(401, "Wrong username or password")
         failures.pop(who, None)
         user = auth.user_for_token(db, token)
@@ -169,22 +190,77 @@ def create_app(config: Config) -> Flask:
         row["suggestions"] = [s for s in suggest_links(row["items"]) if s["media_id"] not in linked]
         return jsonify(row)
 
-    @app.get("/api/lessons/<lesson_id>/cover")
-    @logged_in()
-    def cover(lesson_id):
+    bad_covers: set[Path] = set()  # files that cannot be turned into a picture
+    warm_lock = threading.Lock()
+
+    def cover_files(lesson_id) -> tuple[str, Path, Path] | None:
+        """(kind, source file, thumbnail) of a lesson's cover."""
         items = db.query("SELECT id, kind, path FROM items WHERE lesson_id = ? ORDER BY position", lesson_id)
         chosen = covers.pick_cover(items)
         if not chosen:
-            abort(404, "No cover")
+            return None
         _, source = find_item(chosen["id"])
         # A changed file gets a new thumbnail.
         target = config.cache / "covers" / f"{chosen['id']}-{source.stat().st_mtime_ns}.jpg"
+        return chosen["kind"], source, target
+
+    def make_cover(kind, source, target, wait=-1) -> bool:
+        try:
+            return covers.make_thumbnail(source, kind, target, wait)
+        except PermissionError:
+            raise
+        except Exception as error:  # damaged or password-protected file
+            bad_covers.add(target)
+            log.warning("No cover from %s: %s", source, error)
+            return False
+
+    def warm_covers():
+        """Makes the missing covers ahead of time, one by one."""
+        if not warm_lock.acquire(blocking=False):
+            return
+        try:
+            lessons = db.query("SELECT id FROM lessons")
+            made = 0
+            started = time.monotonic()
+            for number, row in enumerate(lessons, start=1):
+                try:
+                    files = cover_files(row["id"])
+                    if files and not files[2].exists() and files[2] not in bad_covers:
+                        made += make_cover(*files)
+                        if made and made % 50 == 0:
+                            log.info("Covers: %d made, %d of %d lessons checked", made, number, len(lessons))
+                        time.sleep(0.05)  # let waiting requests have a turn
+                except PermissionError as error:
+                    log.error("Cannot write covers: %s", error)
+                    return
+                except (HTTPException, OSError) as error:  # file gone since the scan
+                    log.warning("Cover skipped: %s", error)
+            log.info("Covers ready: %d new in %.0f s", made, time.monotonic() - started)
+        finally:
+            warm_lock.release()
+
+    def warm_covers_in_background():
+        threading.Thread(target=warm_covers, daemon=True).start()
+
+    app.extensions["fretshelf_warm_covers"] = warm_covers_in_background
+
+    @app.get("/api/lessons/<lesson_id>/cover")
+    @logged_in()
+    def cover(lesson_id):
+        files = cover_files(lesson_id)
+        if not files or files[2] in bad_covers:
+            abort(404, "No cover")
+        target = files[2]
         if not target.exists():
             try:
-                covers.make_thumbnail(source, chosen["kind"], target)
-            except Exception:  # damaged or password-protected file
-                app.logger.warning("No cover from %s", source, exc_info=True)
-                abort(404, "No cover")
+                # Give up quickly: scrolling asks for dozens at once, and
+                # waiting for each other would use up every server thread.
+                made = make_cover(*files, wait=0.5)
+            except PermissionError as error:
+                log.error("Cannot write covers: %s", error)
+                abort(503, "The server cannot write to its cache folder")
+            if not made:
+                abort(404 if target in bad_covers else 503, "No cover yet")
         return send_file(target.resolve(), mimetype="image/jpeg", max_age=86400)
 
     @app.route("/api/lessons/<lesson_id>/links/<media_id>", methods=["PUT", "DELETE"])
@@ -353,11 +429,14 @@ def create_app(config: Config) -> Flask:
         if not scan_lock.acquire(blocking=False):
             abort(409, "A scan is already running")
         try:
-            return rescan(config, db)
+            found = rescan(config, db)
         except LibraryUnavailable as error:
+            log.error("%s", error)
             abort(503, str(error))
         finally:
             scan_lock.release()
+        warm_covers_in_background()
+        return found
 
     @app.post("/api/scan")
     @logged_in(admin=True)
@@ -389,6 +468,9 @@ def create_app(config: Config) -> Flask:
         path, rule = str(data.get("path", "")).strip("/"), data.get("rule")
         if not path or (rule is not None and rule not in RULES):
             abort(400, f"Need a path, and a rule of {', '.join(RULES)} or null")
+        if rule is not None and not (config.library / path).is_dir():
+            abort(404, "That is not a folder")
+        log.info("%s set folder '%s' to %s", g.user["username"], path, rule or "automatic")
         if rule is None:
             db.execute("DELETE FROM folder_rules WHERE path = ?", path)
         else:
