@@ -57,6 +57,17 @@ void main() {
         'http://guitar.example.com');
   });
 
+  test('previous and next chapter', () {
+    final chapters = [
+      for (final s in [0.0, 30.0, 60.0]) Chapter(start: s, title: '$s'),
+    ];
+    expect(adjacentChapter(chapters, 10, forward: true), 30);
+    expect(adjacentChapter(chapters, 31, forward: false), 0);
+    expect(adjacentChapter(chapters, 45, forward: false), 30);
+    expect(adjacentChapter(chapters, 60, forward: true), null);
+    expect(adjacentChapter(const [], 5, forward: false), null);
+  });
+
   test('formatTime', () {
     expect(formatTime(const Duration(seconds: 65)), '01:05');
     expect(formatTime(const Duration(hours: 1, seconds: 5)), '1:00:05');

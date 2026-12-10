@@ -12,7 +12,8 @@ class Offline {
   Lesson? lesson(String id) => null;
   String? filePath(String lessonId, String itemId) => null;
 
-  Future<void> download(Lesson lesson, void Function(String) onStatus) async =>
+  Future<void> download(Lesson lesson, void Function(String) onStatus,
+          {String? quality}) async =>
       throw UnsupportedError('Offline use needs the Android app');
 
   Future<void> remove(String lessonId) async {}

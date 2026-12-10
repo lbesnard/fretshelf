@@ -228,6 +228,15 @@ def create_app(config: Config) -> Flask:
             status = converter.status(item["id"])
         return mode, status
 
+    def requested_quality(item) -> str | None:
+        """A smaller copy asked for with ?quality=480. Only videos have them."""
+        quality = request.args.get("quality")
+        if not quality:
+            return None
+        if quality not in media.QUALITIES or item["kind"] != "video":
+            abort(400, "No such quality for this file")
+        return quality
+
     @app.get("/api/items/<item_id>")
     @logged_in()
     def item_info(item_id):
@@ -246,6 +255,9 @@ def create_app(config: Config) -> Flask:
     @logged_in()
     def prepare(item_id):
         item, path = find_item(item_id)
+        quality = requested_quality(item)
+        if quality:
+            return jsonify(converter.request(f"{item_id}-{quality}", path, item["kind"], quality))
         mode, status = playback(item, path)
         if mode not in ("direct", "manual"):
             status = converter.request(item_id, path, item["kind"], mode)
@@ -255,13 +267,20 @@ def create_app(config: Config) -> Flask:
     @logged_in()
     def item_file(item_id):
         item, path = find_item(item_id)
-        mode, status = playback(item, path)
-        if mode == "manual":
-            abort(409, "Convert this DVD with: fretshelf convert-dvds")
-        if mode != "direct":
-            if status["state"] != "ready":
+        quality = requested_quality(item)
+        if quality:
+            key = f"{item_id}-{quality}"
+            if converter.status(key)["state"] != "ready":
                 abort(409, "This file needs converting first")
-            path = converter.target(item_id)
+            path = converter.target(key)
+        else:
+            mode, status = playback(item, path)
+            if mode == "manual":
+                abort(409, "Convert this DVD with: fretshelf convert-dvds")
+            if mode != "direct":
+                if status["state"] != "ready":
+                    abort(409, "This file needs converting first")
+                path = converter.target(item_id)
         mimetype = None
         if item["kind"] in ("video", "dvd") and path.suffix.lower() in (".mp4", ".m4v", ".mov"):
             mimetype = "video/mp4"
@@ -293,6 +312,17 @@ def create_app(config: Config) -> Flask:
             g.user["id"], item_id, start, title,
         )
         return jsonify(id=new_id, start=start, title=title), 201
+
+    @app.put("/api/bookmarks/<int:bookmark_id>")
+    @logged_in()
+    def rename_bookmark(bookmark_id):
+        title = str(body().get("title", "")).strip()[:200]
+        if not title:
+            abort(400, "Expected a name")
+        if not db.one("SELECT 1 FROM bookmarks WHERE id = ? AND user_id = ?", bookmark_id, g.user["id"]):
+            abort(404, "Chapter not found")
+        db.execute("UPDATE bookmarks SET title = ? WHERE id = ?", title, bookmark_id)
+        return jsonify(title=title)
 
     @app.delete("/api/bookmarks/<int:bookmark_id>")
     @logged_in()

@@ -110,7 +110,13 @@ def test_progress_and_bookmarks(app):
     assert first_lesson(client, headers)["items"][0]["progress"] == 12
     created = client.post(f"{url}/bookmarks", json={"start": 3, "title": "Turnaround"}, headers=headers)
     assert created.status_code == 201
-    client.delete(f"/api/bookmarks/{created.get_json()['id']}", headers=headers)
+    bookmark = f"/api/bookmarks/{created.get_json()['id']}"
+    other, other_headers = login(app, "kid")
+    assert other.put(bookmark, json={"title": "Mine"}, headers=other_headers).status_code == 404
+    assert client.put(bookmark, json={"title": " "}, headers=headers).status_code == 400
+    assert client.put(bookmark, json={"title": "Intro"}, headers=headers).status_code == 200
+    assert [b["title"] for b in client.get(url, headers=headers).get_json()["bookmarks"]] == ["Intro"]
+    client.delete(bookmark, headers=headers)
 
 
 def test_https_behind_proxy_gives_secure_cookie(config, monkeypatch):
@@ -161,6 +167,37 @@ def test_avi_is_converted_with_chapters_available(app, config):
         time.sleep(0.1)
     assert status == {"state": "ready"}
     assert client.get(f"{url}/file", headers=headers).status_code == 200
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_smaller_copy_for_download(app, config, tmp_path):
+    video = config.library / "SG" / "Artist - Tune" / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=1280x720:rate=10",
+         "-pix_fmt", "yuv420p", str(video)], check=True,
+    )
+    rescan(config, app.extensions["fretshelf_db"])
+    client, headers = login(app)
+    items = {i["title"]: i["id"] for i in first_lesson(client, headers)["items"]}
+    url = f"/api/items/{items['clip']}"
+    assert client.get(f"{url}/file?quality=360", headers=headers).status_code == 409
+    for _ in range(100):
+        status = client.post(f"{url}/prepare?quality=360", headers=headers).get_json()
+        if status["state"] in ("ready", "failed"):
+            break
+        time.sleep(0.1)
+    assert status == {"state": "ready"}
+    small = tmp_path / "small.mp4"
+    small.write_bytes(client.get(f"{url}/file?quality=360", headers=headers).data)
+    height = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=height", "-of", "csv=p=0", str(small)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert height == "360"
+    # The original is untouched, and bad requests are refused.
+    assert client.get(f"{url}/file", headers=headers).data == video.read_bytes()
+    assert client.get(f"{url}/file?quality=999", headers=headers).status_code == 400
+    assert client.get(f"/api/items/{items['song']}/file?quality=360", headers=headers).status_code == 400
 
 
 def test_link_is_shared_and_survives_rescan(app, config):
