@@ -14,6 +14,7 @@ from . import __version__, auth, media
 from .config import Config
 from .db import Database
 from .library import LibraryUnavailable, rescan
+from .matching import MEDIA, suggest_links
 from .scanner import RULES
 
 COOKIE = "fretshelf_token"
@@ -158,7 +159,36 @@ def create_app(config: Config) -> Flask:
             """,
             g.user["id"], lesson_id,
         )
+        present = {i["id"] for i in row["items"]}
+        row["links"] = [
+            link for link in db.query(
+                "SELECT media_id, document_id, page FROM links WHERE lesson_id = ?", lesson_id)
+            if link["media_id"] in present and link["document_id"] in present
+        ]
+        linked = {link["media_id"] for link in row["links"]}
+        row["suggestions"] = [s for s in suggest_links(row["items"]) if s["media_id"] not in linked]
         return jsonify(row)
+
+    @app.route("/api/lessons/<lesson_id>/links/<media_id>", methods=["PUT", "DELETE"])
+    @logged_in()
+    def link(lesson_id, media_id):
+        if request.method == "DELETE":
+            db.execute("DELETE FROM links WHERE lesson_id = ? AND media_id = ?", lesson_id, media_id)
+            return jsonify(linked=False)
+        data = body()
+        document_id = data.get("document_id")
+        page = int(number(data.get("page")))
+
+        def kind(item_id):
+            found = db.one("SELECT kind FROM items WHERE lesson_id = ? AND id = ?", lesson_id, item_id)
+            return found and found["kind"]
+
+        if not isinstance(document_id, str) or page < 1:
+            abort(400, "Expected a document and a page")
+        if kind(media_id) not in MEDIA or kind(document_id) not in ("pdf", "image"):
+            abort(404, "File not found")
+        db.execute("INSERT OR REPLACE INTO links VALUES (?,?,?,?)", lesson_id, media_id, document_id, page)
+        return jsonify(linked=True)
 
     @app.route("/api/favourites/<lesson_id>", methods=["PUT", "DELETE"])
     @logged_in()

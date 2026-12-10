@@ -67,6 +67,16 @@ MIGRATIONS = [
         rule TEXT NOT NULL
     );
     """,
+    # Which PDF (and page) goes with a video. Shared by all users.
+    """
+    CREATE TABLE links (
+        lesson_id TEXT NOT NULL,
+        media_id TEXT NOT NULL,
+        document_id TEXT NOT NULL,
+        page INTEGER NOT NULL,
+        PRIMARY KEY (lesson_id, media_id)
+    );
+    """,
 ]
 
 

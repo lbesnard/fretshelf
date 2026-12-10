@@ -15,6 +15,7 @@ class DocumentPane extends StatefulWidget {
     required this.item,
     this.onPreviousDocument,
     this.onNextDocument,
+    this.onPage,
   });
 
   final Api api;
@@ -25,6 +26,9 @@ class DocumentPane extends StatefulWidget {
   /// Used when turning past the first or last page. Null if there is none.
   final VoidCallback? onPreviousDocument;
   final VoidCallback? onNextDocument;
+
+  /// Called when another page comes into view.
+  final VoidCallback? onPage;
 
   @override
   State<DocumentPane> createState() => DocumentPaneState();
@@ -70,10 +74,21 @@ class DocumentPaneState extends State<DocumentPane> {
     }
   }
 
+  void showPage(int page) {
+    _page = page; // if still loading, _ready shows it
+    // The pane may be about to change size, so wait for the new layout.
+    _later(() {
+      if (_pdf.isReady) _show(page.clamp(1, _pages));
+    });
+  }
+
   void _show(int page) {
     if (!_pdf.isReady) return;
     setState(() => _page = page);
-    _pdf.goToPage(pageNumber: page, anchor: PdfPageAnchor.all);
+    // Not goToPage: that never zooms in, so a page would stay small after
+    // the pane grows.
+    final area = _pdf.layout.pageLayouts[page - 1].inflate(_pdf.params.margin);
+    _pdf.goToArea(rect: area, anchor: PdfPageAnchor.all);
   }
 
   void fitPage() {
@@ -89,6 +104,8 @@ class DocumentPaneState extends State<DocumentPane> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) action();
     });
+    // A paused screen draws no new frame unless asked to.
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _ready(PdfDocument document, PdfViewerController controller) {
@@ -107,6 +124,7 @@ class DocumentPaneState extends State<DocumentPane> {
     _later(() => setState(() => _page = page));
     if (page == widget.item.progress?.round()) return;
     widget.item.progress = page.toDouble();
+    _later(() => widget.onPage?.call());
     widget.api.call('PUT', '/items/${widget.item.id}/progress',
         {'position': page}).ignore();
   }

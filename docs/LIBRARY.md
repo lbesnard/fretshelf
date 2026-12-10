@@ -22,6 +22,15 @@ Preview the result without the files, from the output of `tree`:
 fretshelf preview music_list
 ```
 
+## Matching videos with PDFs
+
+In a lesson, each pane has a picker for its file. To remember that a PDF page
+goes with a video, show both and press the link button above the PDF. Links are
+shared by all users, and playing that video then opens that page.
+
+When file names or numbers match (`Song 02.mp4` and `Tab 02.pdf`), FretShelf
+suggests the link for you to confirm.
+
 ## For new additions
 
 The layout your Stefan Grossman folders already use is the best one:

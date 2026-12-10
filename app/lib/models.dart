@@ -81,6 +81,31 @@ class LessonItem {
       };
 }
 
+/// The PDF page that goes with a video or audio file.
+class PageLink {
+  PageLink({required this.mediaId, required this.documentId, this.page = 1});
+
+  final String mediaId;
+  final String documentId;
+  final int page;
+
+  factory PageLink.fromJson(Map<String, dynamic> json) => PageLink(
+        mediaId: json['media_id'] as String,
+        documentId: json['document_id'] as String,
+        page: json['page'] as int,
+      );
+
+  Map<String, dynamic> toJson() =>
+      {'media_id': mediaId, 'document_id': documentId, 'page': page};
+
+  /// By media id. Missing in lessons saved by older versions.
+  static Map<String, PageLink> mapFrom(Object? list) => {
+        for (final json in list as List? ?? const [])
+          (json as Map)['media_id'] as String:
+              PageLink.fromJson(json.cast<String, dynamic>()),
+      };
+}
+
 class Lesson {
   Lesson({
     required this.id,
@@ -88,13 +113,20 @@ class Lesson {
     required this.artist,
     required this.items,
     required this.favourite,
-  });
+    Map<String, PageLink>? links,
+    Map<String, PageLink>? suggestions,
+  })  : links = links ?? {},
+        suggestions = suggestions ?? {};
 
   final String id;
   final String title;
   final String artist;
   final List<LessonItem> items;
   bool favourite;
+
+  /// Confirmed by a user, and guessed from file names. Keyed by media id.
+  final Map<String, PageLink> links;
+  final Map<String, PageLink> suggestions;
 
   List<LessonItem> get media => items.where((i) => i.isMedia).toList();
   List<LessonItem> get documents {
@@ -118,6 +150,8 @@ class Lesson {
           for (final item in json['items'] as List)
             LessonItem.fromJson(item as Map<String, dynamic>),
         ],
+        links: PageLink.mapFrom(json['links']),
+        suggestions: PageLink.mapFrom(json['suggestions']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -126,6 +160,8 @@ class Lesson {
         'artist': artist,
         'favourite': favourite,
         'items': [for (final item in items) item.toJson()],
+        'links': [for (final link in links.values) link.toJson()],
+        'suggestions': [for (final link in suggestions.values) link.toJson()],
       };
 }
 
