@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../fullscreen.dart';
 import '../models.dart';
 import '../offline.dart';
 import '../widgets/document_pane.dart';
@@ -28,6 +29,9 @@ class StudyScreen extends StatefulWidget {
 
 class _StudyScreenState extends State<StudyScreen> {
   final _player = GlobalKey<MediaPaneState>();
+  final _viewer = GlobalKey<DocumentPaneState>();
+  late final void Function() _stopListening;
+  bool _fullscreen = false;
   late final List<LessonItem> _media = widget.lesson.media;
   late final List<LessonItem> _documents = widget.lesson.documents;
   late ViewMode _mode;
@@ -52,6 +56,32 @@ class _StudyScreenState extends State<StudyScreen> {
     final started =
         _media.lastIndexWhere((i) => (i.progress ?? 0) > 0);
     if (started >= 0) _track = started;
+    _stopListening = listenFullscreenExit(() {
+      if (mounted) setState(() => _fullscreen = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _stopListening();
+    if (_fullscreen) setFullscreen(false);
+    super.dispose();
+  }
+
+  void _toggleFullscreen() {
+    setState(() => _fullscreen = !_fullscreen);
+    setFullscreen(_fullscreen);
+  }
+
+  /// Arrow keys turn pages, or skip the video when only the video is shown.
+  void _arrow(int direction) {
+    if (_mode == ViewMode.video) {
+      _player.currentState?.skip(5 * direction);
+    } else if (direction < 0) {
+      _viewer.currentState?.previousPage();
+    } else {
+      _viewer.currentState?.nextPage();
+    }
   }
 
   void _setMode(ViewMode mode) {
@@ -170,12 +200,22 @@ class _StudyScreenState extends State<StudyScreen> {
           );
     final document = _documents.isEmpty
         ? const Center(child: Text('No PDF in this lesson'))
-        : DocumentPane(
+        // A new file means a new viewer, while the GlobalKey still reaches it.
+        : KeyedSubtree(
             key: ValueKey(_documents[_document].id),
-            api: widget.api,
-            offline: widget.offline,
-            lessonId: lesson.id,
-            item: _documents[_document],
+            child: DocumentPane(
+              key: _viewer,
+              api: widget.api,
+              offline: widget.offline,
+              lessonId: lesson.id,
+              item: _documents[_document],
+              onPreviousDocument: _document > 0
+                  ? () => setState(() => _document--)
+                  : null,
+              onNextDocument: _document + 1 < _documents.length
+                  ? () => setState(() => _document++)
+                  : null,
+            ),
           );
     // A new file means a new player, while the GlobalKey still reaches it.
     final player = KeyedSubtree(
@@ -187,15 +227,21 @@ class _StudyScreenState extends State<StudyScreen> {
         const SingleActivator(LogicalKeyboardKey.keyS): _swap,
         const SingleActivator(LogicalKeyboardKey.space): () =>
             _player.currentState?.togglePlay(),
-        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _arrow(-1),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () => _arrow(1),
+        const SingleActivator(LogicalKeyboardKey.keyJ): () =>
             _player.currentState?.skip(-5),
-        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+        const SingleActivator(LogicalKeyboardKey.keyL): () =>
             _player.currentState?.skip(5),
+        const SingleActivator(LogicalKeyboardKey.keyF): _toggleFullscreen,
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_fullscreen) _toggleFullscreen();
+        },
       },
       child: Focus(
         autofocus: true,
         child: Scaffold(
-          appBar: AppBar(
+          appBar: _fullscreen ? null : AppBar(
             title: Text(lesson.title),
             actions: [
               ThemeButton(api: widget.api),
@@ -274,6 +320,15 @@ class _StudyScreenState extends State<StudyScreen> {
                               : null,
                           icon: const Icon(Icons.skip_next),
                         ),
+                      IconButton(
+                        tooltip: _fullscreen
+                            ? 'Exit full screen (F)'
+                            : 'Full screen (F)',
+                        onPressed: _toggleFullscreen,
+                        icon: Icon(_fullscreen
+                            ? Icons.fullscreen_exit
+                            : Icons.fullscreen),
+                      ),
                     ],
                   ),
                 ),
