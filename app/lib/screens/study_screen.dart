@@ -6,10 +6,12 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../downloads.dart';
 import '../fullscreen.dart';
+import '../metronome/controller.dart';
 import '../models.dart';
 import '../offline.dart';
 import '../widgets/document_pane.dart';
 import '../widgets/media_pane.dart';
+import '../widgets/metronome_drawer.dart';
 import '../widgets/pane.dart';
 import '../widgets/split_view.dart';
 import '../widgets/theme_button.dart';
@@ -42,6 +44,9 @@ class _StudyScreenState extends State<StudyScreen> {
       : GlobalObjectKey<DocumentPaneState>(_documents[_document]);
   late final void Function() _stopListening;
   bool _fullscreen = false;
+  final _scaffold = GlobalKey<ScaffoldState>();
+  late final MetronomeController _metronome =
+      MetronomeController(widget.api.prefs);
 
   /// Set while the PDF alone fills the screen: the view to go back to.
   ViewMode? _beforePdfFullscreen;
@@ -89,6 +94,7 @@ class _StudyScreenState extends State<StudyScreen> {
   @override
   void dispose() {
     widget.downloads.removeListener(_redraw);
+    _metronome.dispose();
     _stopListening();
     if (_fullscreen) setFullscreen(false);
     super.dispose();
@@ -328,6 +334,7 @@ class _StudyScreenState extends State<StudyScreen> {
     ('\u2190  \u2192', 'Previous / next PDF page\n(video only view: skip 5 s)'),
     ('H  L', 'Video back / forward 5 s'),
     ('M', 'Mute / unmute'),
+    ('N', 'Metronome on / off'),
     ('C', 'Add a chapter here'),
     ('B', 'Bookmark this PDF page'),
     ('A', 'Start / pause PDF autoscroll'),
@@ -520,6 +527,7 @@ class _StudyScreenState extends State<StudyScreen> {
         const SingleActivator(LogicalKeyboardKey.keyF): _toggleFullscreen,
         const SingleActivator(LogicalKeyboardKey.keyM): () =>
             _player?.currentState?.toggleMute(),
+        const SingleActivator(LogicalKeyboardKey.keyN): _metronome.toggle,
         const SingleActivator(LogicalKeyboardKey.keyB): () =>
             _viewer?.currentState?.addBookmark(),
         const SingleActivator(LogicalKeyboardKey.keyC): () =>
@@ -537,6 +545,10 @@ class _StudyScreenState extends State<StudyScreen> {
             if (!popped) _toggleFullscreen();
           },
           child: Scaffold(
+          key: _scaffold,
+          // Dragging in from the edge would fight with the PDF page handle.
+          endDrawerEnableOpenDragGesture: false,
+          endDrawer: MetronomeDrawer(metronome: _metronome),
           appBar: _fullscreen ? null : AppBar(
             title: Text(lesson.title),
             actions: [
@@ -546,6 +558,16 @@ class _StudyScreenState extends State<StudyScreen> {
                     onPressed: _showShortcuts,
                     icon: const Icon(Icons.keyboard_outlined)),
               ThemeButton(api: widget.api),
+              ListenableBuilder(
+                listenable: _metronome,
+                builder: (context, _) => IconButton(
+                  tooltip: 'Metronome (N starts and stops it)',
+                  isSelected: _metronome.running,
+                  onPressed: () => _scaffold.currentState?.openEndDrawer(),
+                  icon: const Icon(Icons.music_note_outlined),
+                  selectedIcon: const Icon(Icons.music_note),
+                ),
+              ),
               IconButton(
                 tooltip: 'Favourite',
                 onPressed: _toggleFavourite,
