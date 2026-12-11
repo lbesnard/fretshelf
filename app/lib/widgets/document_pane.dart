@@ -24,6 +24,8 @@ class DocumentPane extends StatefulWidget {
     this.onPreviousDocument,
     this.onNextDocument,
     this.onPage,
+    required this.fullscreen,
+    required this.onFullscreen,
   });
 
   final Api api;
@@ -34,6 +36,10 @@ class DocumentPane extends StatefulWidget {
   /// Used when turning past the first or last page. Null if there is none.
   final VoidCallback? onPreviousDocument;
   final VoidCallback? onNextDocument;
+
+  /// Whether the app is in full screen, and the button to enter or leave it.
+  final bool fullscreen;
+  final VoidCallback onFullscreen;
 
   /// Called when another page comes into view.
   final VoidCallback? onPage;
@@ -507,9 +513,18 @@ class DocumentPaneState extends State<DocumentPane>
                       icon: const Icon(Icons.chevron_right),
                     ),
                   IconButton(
-                    tooltip: 'Fit page',
+                    tooltip: 'Fit page (undo zoom)',
                     onPressed: fitPage,
-                    icon: const Icon(Icons.fit_screen),
+                    icon: const Icon(Icons.zoom_out),
+                  ),
+                  IconButton(
+                    tooltip: widget.fullscreen
+                        ? 'Exit full screen (F)'
+                        : 'Full screen PDF',
+                    onPressed: widget.onFullscreen,
+                    icon: Icon(widget.fullscreen
+                        ? Icons.fullscreen_exit
+                        : Icons.fullscreen),
                   ),
                   if (!_isImage)
                     IconButton(

@@ -42,6 +42,9 @@ class _StudyScreenState extends State<StudyScreen> {
       : GlobalObjectKey<DocumentPaneState>(_documents[_document]);
   late final void Function() _stopListening;
   bool _fullscreen = false;
+
+  /// Set while the PDF alone fills the screen: the view to go back to.
+  ViewMode? _beforePdfFullscreen;
   late final List<LessonItem> _media = widget.lesson.media;
   late final List<LessonItem> _documents = widget.lesson.documents;
   late ViewMode _mode;
@@ -79,7 +82,7 @@ class _StudyScreenState extends State<StudyScreen> {
     if (_isSplit(_mode)) _split = _mode;
     _applyLink();
     _stopListening = listenFullscreenExit(() {
-      if (mounted) setState(() => _fullscreen = false);
+      if (mounted) setState(_leftFullscreen);
     });
   }
 
@@ -92,8 +95,24 @@ class _StudyScreenState extends State<StudyScreen> {
   }
 
   void _toggleFullscreen() {
-    setState(() => _fullscreen = !_fullscreen);
+    setState(() => _fullscreen ? _leftFullscreen() : _fullscreen = true);
     setFullscreen(_fullscreen);
+  }
+
+  void _leftFullscreen() {
+    _fullscreen = false;
+    _mode = _beforePdfFullscreen ?? _mode;
+    _beforePdfFullscreen = null;
+  }
+
+  /// The button on the PDF: hides everything else, including the video, which
+  /// keeps playing.
+  void _togglePdfFullscreen() {
+    if (!_fullscreen) {
+      _beforePdfFullscreen = _mode;
+      _mode = ViewMode.document;
+    }
+    _toggleFullscreen();
   }
 
   /// Arrow keys turn pages, or skip the video when only the video is shown.
@@ -426,6 +445,8 @@ class _StudyScreenState extends State<StudyScreen> {
     final document = _documents.isEmpty
         ? const Center(child: Text('No PDF in this lesson'))
         : DocumentPane(
+            fullscreen: _fullscreen,
+            onFullscreen: _togglePdfFullscreen,
             key: _viewer,
             api: widget.api,
             offline: widget.offline,
@@ -509,7 +530,13 @@ class _StudyScreenState extends State<StudyScreen> {
       },
       child: Focus(
         autofocus: true,
-        child: Scaffold(
+        child: PopScope(
+          // Android's back button leaves full screen before leaving the lesson.
+          canPop: !_fullscreen,
+          onPopInvokedWithResult: (popped, _) {
+            if (!popped) _toggleFullscreen();
+          },
+          child: Scaffold(
           appBar: _fullscreen ? null : AppBar(
             title: Text(lesson.title),
             actions: [
@@ -552,7 +579,8 @@ class _StudyScreenState extends State<StudyScreen> {
                   child: SplitView(
                       mode: _mode, first: videoPane, second: documentPane),
                 ),
-                Padding(
+                // Back again if you bring the video up while in full screen.
+                if (_beforePdfFullscreen == null || _mode != ViewMode.document) Padding(
                   padding: const EdgeInsets.all(4),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -611,6 +639,7 @@ class _StudyScreenState extends State<StudyScreen> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );
