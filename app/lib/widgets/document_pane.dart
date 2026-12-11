@@ -57,6 +57,21 @@ class DocumentPaneState extends State<DocumentPane>
 
   bool get _isImage => widget.item.kind == 'image';
 
+  // Two pages side by side, like an open book. Not while autoscrolling, which
+  // runs down one long column.
+  late bool _spread = widget.api.prefs.getBool('pdf_spread') ?? false;
+  bool get _twoUp => _spread && !_autoscrollOpen && !_isImage;
+  int get _step => _twoUp ? 2 : 1;
+
+  /// The left page of the pair that [page] is in.
+  int _first(int page) => _twoUp && page.isEven ? page - 1 : page;
+
+  void _toggleSpread() {
+    setState(() => _spread = !_spread);
+    widget.api.prefs.setBool('pdf_spread', _spread);
+    _fitAfterRelayout();
+  }
+
   // For turning pages with the mouse wheel or a swipe.
   final _fingers = <int>{};
   Offset _swipeStart = Offset.zero;
@@ -109,19 +124,20 @@ class DocumentPaneState extends State<DocumentPane>
   }
 
   bool get _canGoBack => _page > 1 || widget.onPreviousDocument != null;
-  bool get _canGoForward => _page < _pages || widget.onNextDocument != null;
+  bool get _canGoForward =>
+      _page + _step <= _pages || widget.onNextDocument != null;
 
   void previousPage() {
     if (_page > 1) {
-      _show(_page - 1);
+      _show(max(1, _page - _step));
     } else {
       widget.onPreviousDocument?.call();
     }
   }
 
   void nextPage() {
-    if (_page < _pages) {
-      _show(_page + 1);
+    if (_page + _step <= _pages) {
+      _show(_page + _step);
     } else {
       widget.onNextDocument?.call();
     }
@@ -135,11 +151,16 @@ class DocumentPaneState extends State<DocumentPane>
     });
   }
 
-  Rect _area(int page) =>
-      _pdf.layout.pageLayouts[page - 1].inflate(_pdf.params.margin);
+  Rect _area(int page) {
+    final layouts = _pdf.layout.pageLayouts;
+    var rect = layouts[page - 1];
+    if (_twoUp && page < _pages) rect = rect.expandToInclude(layouts[page]);
+    return rect.inflate(_pdf.params.margin);
+  }
 
   void _show(int page) {
     if (!_pdf.isReady) return;
+    page = _first(page);
     setState(() {
       _page = page;
       _through = 0;
@@ -349,6 +370,31 @@ class DocumentPaneState extends State<DocumentPane>
         pageLayouts: rects, documentSize: Size(widest + 2 * gap, y));
   }
 
+  /// Pairs of pages, each pair far enough from the next that only one pair is
+  /// on screen at a time.
+  static PdfPageLayout _pairs(List<PdfPage> pages, PdfViewerParams params) {
+    final widest = pages.map((p) => p.width).reduce(max);
+    final tallest = pages.map((p) => p.height).reduce(max);
+    final double gap = max(widest, tallest) * 4;
+    final rects = <Rect>[];
+    var y = gap;
+    var right = 0.0;
+    for (var i = 0; i < pages.length; i += 2) {
+      final pair = pages.sublist(i, min(i + 2, pages.length));
+      final height = pair.map((p) => p.height).reduce(max);
+      var x = gap;
+      for (final page in pair) {
+        rects.add(Rect.fromLTWH(
+            x, y + (height - page.height) / 2, page.width, page.height));
+        x += page.width + 4;
+      }
+      right = max(right, x);
+      y += height + gap;
+    }
+    return PdfPageLayout(
+        pageLayouts: rects, documentSize: Size(right + gap, y));
+  }
+
   void fitPage() {
     if (_isImage) {
       _zoom.value = Matrix4.identity();
@@ -384,7 +430,7 @@ class DocumentPaneState extends State<DocumentPane>
     // While scrolling, two pages are often on screen: the tempo decides which
     // one we are on, not the viewer.
     if (page == null || _ticker.isActive) return;
-    _later(() => setState(() => _page = page));
+    _later(() => setState(() => _page = _first(page)));
     _remember(page);
   }
 
@@ -413,7 +459,11 @@ class DocumentPaneState extends State<DocumentPane>
     }
     final params = PdfViewerParams(
       pageAnchor: PdfPageAnchor.all,
-      layoutPages: _autoscrollOpen ? _continuous : _onePageAtATime,
+      layoutPages: _autoscrollOpen
+          ? _continuous
+          : _twoUp
+              ? _pairs
+              : _onePageAtATime,
       // The wheel turns pages (see _wheel) instead of scrolling.
       scrollByMouseWheel: 0,
       onViewerReady: _ready,
@@ -504,7 +554,9 @@ class DocumentPaneState extends State<DocumentPane>
                   if (_pages > 1)
                     TextButton(
                       onPressed: _askPage,
-                      child: Text('$_page / $_pages'),
+                      child: Text(_twoUp && _page < _pages
+                          ? '$_page–${_page + 1} / $_pages'
+                          : '$_page / $_pages'),
                     ),
                   if (turnable)
                     IconButton(
@@ -528,10 +580,21 @@ class DocumentPaneState extends State<DocumentPane>
                   ),
                   if (!_isImage)
                     IconButton(
+                      tooltip: _autoscrollOpen
+                          ? 'Two pages (not while autoscrolling)'
+                          : 'Two pages side by side',
+                      isSelected: _spread,
+                      onPressed: _autoscrollOpen ? null : _toggleSpread,
+                      icon: const Icon(Icons.menu_book_outlined),
+                      selectedIcon: const Icon(Icons.menu_book),
+                    ),
+                  if (!_isImage)
+                    IconButton(
                       tooltip: 'Bookmarks (B adds one)',
                       onPressed: () =>
                           _bookmarks.show(context, _page, showPage),
-                      icon: Icon(_bookmarks.has(_page)
+                      icon: Icon(_bookmarks.has(_page) ||
+                              (_twoUp && _bookmarks.has(_page + 1))
                           ? Icons.bookmark
                           : Icons.bookmark_border),
                     ),
