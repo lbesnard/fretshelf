@@ -6,6 +6,8 @@ Web app and Android app, with offline downloads.
 - Video and PDF side by side, top and bottom, or one at a time, without losing
   your place in either (press `S` to flip)
 - Chapters from the file, plus your own; A–B looping; slow-down
+- A metronome in a side drawer: tempo, tap tempo, beats per bar, subdivisions,
+  six click sounds (`N` starts and stops it)
 - Favourites, resume where you left off, per user
 - Reads your folders as they are, from a **read-only** mount
   ([how](docs/LIBRARY.md))

@@ -24,6 +24,8 @@ class DocumentPane extends StatefulWidget {
     this.onPreviousDocument,
     this.onNextDocument,
     this.onPage,
+    required this.fullscreen,
+    required this.onFullscreen,
   });
 
   final Api api;
@@ -34,6 +36,10 @@ class DocumentPane extends StatefulWidget {
   /// Used when turning past the first or last page. Null if there is none.
   final VoidCallback? onPreviousDocument;
   final VoidCallback? onNextDocument;
+
+  /// Whether the app is in full screen, and the button to enter or leave it.
+  final bool fullscreen;
+  final VoidCallback onFullscreen;
 
   /// Called when another page comes into view.
   final VoidCallback? onPage;
@@ -50,6 +56,43 @@ class DocumentPaneState extends State<DocumentPane>
   int _pages = 1;
 
   bool get _isImage => widget.item.kind == 'image';
+
+  // Two pages side by side, like an open book. Not while autoscrolling, which
+  // runs down one long column.
+  late bool _spread = widget.api.prefs.getBool('pdf_spread') ?? false;
+  bool get _twoUp => _spread && !_autoscrollOpen && !_isImage;
+  int get _step => _twoUp ? 2 : 1;
+
+  // Page 1 on its own, so the next pair is 2 and 3, as in a printed book.
+  late bool _coverAlone = widget.api.prefs.getBool('pdf_cover_alone') ?? false;
+
+  /// The left page of the pair that [page] is in.
+  int _first(int page) {
+    if (!_twoUp) return page;
+    return _coverAlone
+        ? (page.isEven ? page : max(1, page - 1))
+        : (page.isEven ? page - 1 : page);
+  }
+
+  /// Whether the pair that starts at [page] has a right page.
+  bool _hasPartner(int page) =>
+      _twoUp && page < _pages && !(_coverAlone && page == 1);
+
+  int get _nextPage => _twoUp && _coverAlone && _page == 1 ? 2 : _page + _step;
+  int get _previousPage =>
+      _twoUp && _coverAlone && _page == 2 ? 1 : max(1, _page - _step);
+
+  void _toggleCover() {
+    setState(() => _coverAlone = !_coverAlone);
+    widget.api.prefs.setBool('pdf_cover_alone', _coverAlone);
+    _fitAfterRelayout();
+  }
+
+  void _toggleSpread() {
+    setState(() => _spread = !_spread);
+    widget.api.prefs.setBool('pdf_spread', _spread);
+    _fitAfterRelayout();
+  }
 
   // For turning pages with the mouse wheel or a swipe.
   final _fingers = <int>{};
@@ -68,8 +111,7 @@ class DocumentPaneState extends State<DocumentPane>
 
   String get _scrollKey => 'scroll_${widget.item.id}';
 
-  late final _bookmarks =
-      PageBookmarks(widget.api, widget.item.id, () {
+  late final _bookmarks = PageBookmarks(widget.api, widget.item.id, () {
     if (mounted) setState(() {});
   });
 
@@ -103,19 +145,20 @@ class DocumentPaneState extends State<DocumentPane>
   }
 
   bool get _canGoBack => _page > 1 || widget.onPreviousDocument != null;
-  bool get _canGoForward => _page < _pages || widget.onNextDocument != null;
+  bool get _canGoForward =>
+      _nextPage <= _pages || widget.onNextDocument != null;
 
   void previousPage() {
     if (_page > 1) {
-      _show(_page - 1);
+      _show(_previousPage);
     } else {
       widget.onPreviousDocument?.call();
     }
   }
 
   void nextPage() {
-    if (_page < _pages) {
-      _show(_page + 1);
+    if (_nextPage <= _pages) {
+      _show(_nextPage);
     } else {
       widget.onNextDocument?.call();
     }
@@ -129,11 +172,16 @@ class DocumentPaneState extends State<DocumentPane>
     });
   }
 
-  Rect _area(int page) =>
-      _pdf.layout.pageLayouts[page - 1].inflate(_pdf.params.margin);
+  Rect _area(int page) {
+    final layouts = _pdf.layout.pageLayouts;
+    var rect = layouts[page - 1];
+    if (_hasPartner(page)) rect = rect.expandToInclude(layouts[page]);
+    return rect.inflate(_pdf.params.margin);
+  }
 
   void _show(int page) {
     if (!_pdf.isReady) return;
+    page = _first(page);
     setState(() {
       _page = page;
       _through = 0;
@@ -145,6 +193,7 @@ class DocumentPaneState extends State<DocumentPane>
       // the pane grows.
       _pdf.goToArea(rect: _area(page), anchor: PdfPageAnchor.all);
     }
+    if (_twoUp) _remember(page); // the viewer's report is ignored in pairs
   }
 
   /// Starts or pauses scrolling the PDF in time with the tempo.
@@ -322,8 +371,7 @@ class DocumentPaneState extends State<DocumentPane>
       y += page.height + params.margin;
     }
     return PdfPageLayout(
-        pageLayouts: rects,
-        documentSize: Size(widest + 2 * params.margin, y));
+        pageLayouts: rects, documentSize: Size(widest + 2 * params.margin, y));
   }
 
   /// Pages far enough apart that only one is on screen at a time.
@@ -341,6 +389,42 @@ class DocumentPaneState extends State<DocumentPane>
     }
     return PdfPageLayout(
         pageLayouts: rects, documentSize: Size(widest + 2 * gap, y));
+  }
+
+  /// Pairs of pages, each pair far enough from the next that only one pair is
+  /// on screen at a time.
+  static PdfPageLayout _pairs(List<PdfPage> pages, PdfViewerParams params) =>
+      _pairsOf(pages, coverAlone: false);
+
+  static PdfPageLayout _pairsWithCover(
+          List<PdfPage> pages, PdfViewerParams params) =>
+      _pairsOf(pages, coverAlone: true);
+
+  static PdfPageLayout _pairsOf(List<PdfPage> pages,
+      {required bool coverAlone}) {
+    final widest = pages.map((p) => p.width).reduce(max);
+    final tallest = pages.map((p) => p.height).reduce(max);
+    final double gap = max(widest, tallest) * 4;
+    final rects = <Rect>[];
+    var y = gap;
+    var right = 0.0;
+    var i = 0;
+    while (i < pages.length) {
+      final size = coverAlone && i == 0 ? 1 : 2;
+      final pair = pages.sublist(i, min(i + size, pages.length));
+      i += size;
+      final height = pair.map((p) => p.height).reduce(max);
+      var x = gap;
+      for (final page in pair) {
+        rects.add(Rect.fromLTWH(
+            x, y + (height - page.height) / 2, page.width, page.height));
+        x += page.width + 4;
+      }
+      right = max(right, x);
+      y += height + gap;
+    }
+    return PdfPageLayout(
+        pageLayouts: rects, documentSize: Size(right + gap, y));
   }
 
   void fitPage() {
@@ -377,8 +461,10 @@ class DocumentPaneState extends State<DocumentPane>
   void _pageChanged(int? page) {
     // While scrolling, two pages are often on screen: the tempo decides which
     // one we are on, not the viewer.
-    if (page == null || _ticker.isActive) return;
-    _later(() => setState(() => _page = page));
+    // In pairs, the viewer cannot tell which of the two it means: the page
+    // buttons decide (see _show).
+    if (page == null || _ticker.isActive || _twoUp) return;
+    _later(() => setState(() => _page = _first(page)));
     _remember(page);
   }
 
@@ -407,7 +493,11 @@ class DocumentPaneState extends State<DocumentPane>
     }
     final params = PdfViewerParams(
       pageAnchor: PdfPageAnchor.all,
-      layoutPages: _autoscrollOpen ? _continuous : _onePageAtATime,
+      layoutPages: _autoscrollOpen
+          ? _continuous
+          : _twoUp
+              ? (_coverAlone ? _pairsWithCover : _pairs)
+              : _onePageAtATime,
       // The wheel turns pages (see _wheel) instead of scrolling.
       scrollByMouseWheel: 0,
       onViewerReady: _ready,
@@ -481,56 +571,87 @@ class DocumentPaneState extends State<DocumentPane>
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Material(
-              color: Theme.of(context)
-                  .colorScheme
-                  .surfaceContainerHighest
-                  .withValues(alpha: 0.85),
-              shape: const StadiumBorder(),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (turnable)
+                color: Theme.of(context)
+                    .colorScheme
+                    .surfaceContainerHighest
+                    .withValues(alpha: 0.85),
+                shape: const StadiumBorder(),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (turnable)
+                      IconButton(
+                        tooltip: 'Previous page (←)',
+                        onPressed: _canGoBack ? previousPage : null,
+                        icon: const Icon(Icons.chevron_left),
+                      ),
+                    if (_pages > 1)
+                      TextButton(
+                        onPressed: _askPage,
+                        child: Text(_hasPartner(_page)
+                            ? '$_page–${_page + 1} / $_pages'
+                            : '$_page / $_pages'),
+                      ),
+                    if (turnable)
+                      IconButton(
+                        tooltip: 'Next page (→)',
+                        onPressed: _canGoForward ? nextPage : null,
+                        icon: const Icon(Icons.chevron_right),
+                      ),
                     IconButton(
-                      tooltip: 'Previous page (←)',
-                      onPressed: _canGoBack ? previousPage : null,
-                      icon: const Icon(Icons.chevron_left),
+                      tooltip: 'Fit page (undo zoom)',
+                      onPressed: fitPage,
+                      icon: const Icon(Icons.zoom_out),
                     ),
-                  if (_pages > 1)
-                    TextButton(
-                      onPressed: _askPage,
-                      child: Text('$_page / $_pages'),
-                    ),
-                  if (turnable)
                     IconButton(
-                      tooltip: 'Next page (→)',
-                      onPressed: _canGoForward ? nextPage : null,
-                      icon: const Icon(Icons.chevron_right),
+                      tooltip: widget.fullscreen
+                          ? 'Exit full screen (F)'
+                          : 'Full screen PDF',
+                      onPressed: widget.onFullscreen,
+                      icon: Icon(widget.fullscreen
+                          ? Icons.fullscreen_exit
+                          : Icons.fullscreen),
                     ),
-                  IconButton(
-                    tooltip: 'Fit page',
-                    onPressed: fitPage,
-                    icon: const Icon(Icons.fit_screen),
-                  ),
-                  if (!_isImage)
-                    IconButton(
-                      tooltip: 'Bookmarks (B adds one)',
-                      onPressed: () =>
-                          _bookmarks.show(context, _page, showPage),
-                      icon: Icon(_bookmarks.has(_page)
-                          ? Icons.bookmark
-                          : Icons.bookmark_border),
-                    ),
-                  if (!_isImage)
-                    IconButton(
-                      tooltip: 'Autoscroll (A)',
-                      isSelected: _autoscrollOpen,
-                      onPressed: () => _autoscrollOpen
-                          ? _closeAutoscroll()
-                          : _openAutoscroll(),
-                      icon: const Icon(Icons.slow_motion_video),
-                    ),
-                ],
-              ),
+                    if (!_isImage)
+                      IconButton(
+                        tooltip: _autoscrollOpen
+                            ? 'Two pages (not while autoscrolling)'
+                            : 'Two pages side by side',
+                        isSelected: _spread,
+                        onPressed: _autoscrollOpen ? null : _toggleSpread,
+                        icon: const Icon(Icons.menu_book_outlined),
+                        selectedIcon: const Icon(Icons.menu_book),
+                      ),
+                    if (_twoUp)
+                      IconButton(
+                        tooltip: 'First page on its own',
+                        isSelected: _coverAlone,
+                        onPressed: _toggleCover,
+                        icon: const Icon(Icons.looks_one_outlined),
+                        selectedIcon: const Icon(Icons.looks_one),
+                      ),
+                    if (!_isImage)
+                      IconButton(
+                        tooltip: 'Bookmarks (B adds one)',
+                        onPressed: () =>
+                            _bookmarks.show(context, _page, showPage),
+                        icon: Icon(_bookmarks.has(_page) ||
+                                (_hasPartner(_page) &&
+                                    _bookmarks.has(_page + 1))
+                            ? Icons.bookmark
+                            : Icons.bookmark_border),
+                      ),
+                    if (!_isImage)
+                      IconButton(
+                        tooltip: 'Autoscroll (A)',
+                        isSelected: _autoscrollOpen,
+                        onPressed: () => _autoscrollOpen
+                            ? _closeAutoscroll()
+                            : _openAutoscroll(),
+                        icon: const Icon(Icons.slow_motion_video),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),

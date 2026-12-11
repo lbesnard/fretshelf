@@ -6,10 +6,12 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../downloads.dart';
 import '../fullscreen.dart';
+import '../metronome/controller.dart';
 import '../models.dart';
 import '../offline.dart';
 import '../widgets/document_pane.dart';
 import '../widgets/media_pane.dart';
+import '../widgets/metronome_drawer.dart';
 import '../widgets/pane.dart';
 import '../widgets/split_view.dart';
 import '../widgets/theme_button.dart';
@@ -42,6 +44,12 @@ class _StudyScreenState extends State<StudyScreen> {
       : GlobalObjectKey<DocumentPaneState>(_documents[_document]);
   late final void Function() _stopListening;
   bool _fullscreen = false;
+  final _scaffold = GlobalKey<ScaffoldState>();
+  late final MetronomeController _metronome =
+      MetronomeController(widget.api.prefs);
+
+  /// Set while the PDF alone fills the screen: the view to go back to.
+  ViewMode? _beforePdfFullscreen;
   late final List<LessonItem> _media = widget.lesson.media;
   late final List<LessonItem> _documents = widget.lesson.documents;
   late ViewMode _mode;
@@ -79,21 +87,38 @@ class _StudyScreenState extends State<StudyScreen> {
     if (_isSplit(_mode)) _split = _mode;
     _applyLink();
     _stopListening = listenFullscreenExit(() {
-      if (mounted) setState(() => _fullscreen = false);
+      if (mounted) setState(_leftFullscreen);
     });
   }
 
   @override
   void dispose() {
     widget.downloads.removeListener(_redraw);
+    _metronome.dispose();
     _stopListening();
     if (_fullscreen) setFullscreen(false);
     super.dispose();
   }
 
   void _toggleFullscreen() {
-    setState(() => _fullscreen = !_fullscreen);
+    setState(() => _fullscreen ? _leftFullscreen() : _fullscreen = true);
     setFullscreen(_fullscreen);
+  }
+
+  void _leftFullscreen() {
+    _fullscreen = false;
+    _mode = _beforePdfFullscreen ?? _mode;
+    _beforePdfFullscreen = null;
+  }
+
+  /// The button on the PDF: hides everything else, including the video, which
+  /// keeps playing.
+  void _togglePdfFullscreen() {
+    if (!_fullscreen) {
+      _beforePdfFullscreen = _mode;
+      _mode = ViewMode.document;
+    }
+    _toggleFullscreen();
   }
 
   /// Arrow keys turn pages, or skip the video when only the video is shown.
@@ -309,6 +334,7 @@ class _StudyScreenState extends State<StudyScreen> {
     ('\u2190  \u2192', 'Previous / next PDF page\n(video only view: skip 5 s)'),
     ('H  L', 'Video back / forward 5 s'),
     ('M', 'Mute / unmute'),
+    ('N', 'Metronome on / off'),
     ('C', 'Add a chapter here'),
     ('B', 'Bookmark this PDF page'),
     ('A', 'Start / pause PDF autoscroll'),
@@ -426,6 +452,8 @@ class _StudyScreenState extends State<StudyScreen> {
     final document = _documents.isEmpty
         ? const Center(child: Text('No PDF in this lesson'))
         : DocumentPane(
+            fullscreen: _fullscreen,
+            onFullscreen: _togglePdfFullscreen,
             key: _viewer,
             api: widget.api,
             offline: widget.offline,
@@ -499,6 +527,7 @@ class _StudyScreenState extends State<StudyScreen> {
         const SingleActivator(LogicalKeyboardKey.keyF): _toggleFullscreen,
         const SingleActivator(LogicalKeyboardKey.keyM): () =>
             _player?.currentState?.toggleMute(),
+        const SingleActivator(LogicalKeyboardKey.keyN): _metronome.toggle,
         const SingleActivator(LogicalKeyboardKey.keyB): () =>
             _viewer?.currentState?.addBookmark(),
         const SingleActivator(LogicalKeyboardKey.keyC): () =>
@@ -509,7 +538,17 @@ class _StudyScreenState extends State<StudyScreen> {
       },
       child: Focus(
         autofocus: true,
-        child: Scaffold(
+        child: PopScope(
+          // Android's back button leaves full screen before leaving the lesson.
+          canPop: !_fullscreen,
+          onPopInvokedWithResult: (popped, _) {
+            if (!popped) _toggleFullscreen();
+          },
+          child: Scaffold(
+          key: _scaffold,
+          // Dragging in from the edge would fight with the PDF page handle.
+          endDrawerEnableOpenDragGesture: false,
+          endDrawer: MetronomeDrawer(metronome: _metronome),
           appBar: _fullscreen ? null : AppBar(
             title: Text(lesson.title),
             actions: [
@@ -519,6 +558,16 @@ class _StudyScreenState extends State<StudyScreen> {
                     onPressed: _showShortcuts,
                     icon: const Icon(Icons.keyboard_outlined)),
               ThemeButton(api: widget.api),
+              ListenableBuilder(
+                listenable: _metronome,
+                builder: (context, _) => IconButton(
+                  tooltip: 'Metronome (N starts and stops it)',
+                  isSelected: _metronome.running,
+                  onPressed: () => _scaffold.currentState?.openEndDrawer(),
+                  icon: const Icon(Icons.music_note_outlined),
+                  selectedIcon: const Icon(Icons.music_note),
+                ),
+              ),
               IconButton(
                 tooltip: 'Favourite',
                 onPressed: _toggleFavourite,
@@ -552,7 +601,8 @@ class _StudyScreenState extends State<StudyScreen> {
                   child: SplitView(
                       mode: _mode, first: videoPane, second: documentPane),
                 ),
-                Padding(
+                // Back again if you bring the video up while in full screen.
+                if (_beforePdfFullscreen == null || _mode != ViewMode.document) Padding(
                   padding: const EdgeInsets.all(4),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -611,6 +661,7 @@ class _StudyScreenState extends State<StudyScreen> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );
