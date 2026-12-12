@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fretshelf"
-version = "0.7.0"
+version = "0.8.0"
 description = "Self-hosted library and player for guitar lessons (video, audio, PDF)."
 readme = "README.md"
 requires-python = ">=3.11"
