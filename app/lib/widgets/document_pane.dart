@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../api.dart';
+import '../sync_queue.dart';
 import '../autoscroll.dart';
 import '../models.dart';
 import '../offline.dart';
@@ -472,8 +473,8 @@ class DocumentPaneState extends State<DocumentPane>
     if (page == widget.item.progress?.round()) return;
     widget.item.progress = page.toDouble();
     _later(() => widget.onPage?.call());
-    widget.api.call('PUT', '/items/${widget.item.id}/progress',
-        {'position': page}).ignore();
+    SyncQueue(widget.api).put('progress:${widget.item.id}', 'PUT',
+        '/items/${widget.item.id}/progress', {'position': page}).ignore();
   }
 
   Widget _viewer() {

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
+import '../sync_queue.dart';
 import '../models.dart';
 import '../offline.dart';
 import 'page_bookmarks.dart' show askName;
@@ -78,8 +79,8 @@ class MediaPaneState extends State<MediaPane> {
     final done = video.value.duration - position < const Duration(seconds: 5);
     final seconds = done ? 0.0 : position.inMilliseconds / 1000;
     widget.item.progress = seconds;
-    widget.api.call(
-        'PUT', '$_itemPath/progress', {'position': seconds}).ignore();
+    SyncQueue(widget.api).put('progress:${widget.item.id}', 'PUT',
+        '$_itemPath/progress', {'position': seconds}).ignore();
   }
 
   Future<void> _open() async {

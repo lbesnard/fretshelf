@@ -11,6 +11,8 @@ class Offline {
   Set<String> get lessonIds => const {};
   Lesson? lesson(String id) => null;
   String? filePath(String lessonId, String itemId) => null;
+  String? coverPath(String lessonId) => null;
+  Future<void> ensureCover(String lessonId) async {}
 
   Future<void> download(Lesson lesson, void Function(String) onStatus,
           {String? quality}) async =>

@@ -55,6 +55,15 @@ class Api extends ChangeNotifier {
 
   bool get loggedIn => token != null;
 
+  /// The user chose not to use the server at all: nothing is sent, and the
+  /// app uses what is on the device. Changes are queued.
+  bool get offlineMode => _prefs.getBool('offline_mode') ?? false;
+
+  Future<void> setOfflineMode(bool on) async {
+    await _prefs.setBool('offline_mode', on);
+    notifyListeners();
+  }
+
   Uri _uri(String path) => Uri.parse('$server/api$path');
 
   /// URL usable by video and PDF widgets.
@@ -71,6 +80,9 @@ class Api extends ChangeNotifier {
 
   Future<dynamic> call(String method, String path,
       [Object? body, Duration timeout = const Duration(seconds: 60)]) async {
+    if (offlineMode && path != '/login') {
+      throw ApiException(0, 'Offline mode is on');
+    }
     final request = http.Request(method, _uri(path));
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
     if (body != null) {
