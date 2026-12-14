@@ -52,6 +52,7 @@ class Api extends ChangeNotifier {
     await _prefs.setString('theme', dark ? 'dark' : 'light');
     notifyListeners();
   }
+
   bool get loggedIn => token != null;
 
   Uri _uri(String path) => Uri.parse('$server/api$path');
@@ -68,7 +69,8 @@ class Api extends ChangeNotifier {
   Uri coverUri(String lessonId) => _uri('/lessons/$lessonId/cover')
       .replace(queryParameters: {'token': token ?? ''});
 
-  Future<dynamic> call(String method, String path, [Object? body]) async {
+  Future<dynamic> call(String method, String path,
+      [Object? body, Duration timeout = const Duration(seconds: 60)]) async {
     final request = http.Request(method, _uri(path));
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
     if (body != null) {
@@ -76,7 +78,7 @@ class Api extends ChangeNotifier {
       request.body = jsonEncode(body);
     }
     final response = await http.Response.fromStream(
-      await _client.send(request).timeout(const Duration(seconds: 60)),
+      await _client.send(request).timeout(timeout),
     );
     dynamic data;
     try {

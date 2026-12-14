@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../api.dart';
 import '../downloads.dart';
 import '../models.dart';
+import '../bookmark_sync.dart';
 import '../offline.dart';
 import '../tree.dart';
 import '../widgets/theme_button.dart';
@@ -42,6 +43,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _load();
   }
 
+  /// A dead server must not keep the app waiting for a minute.
+  static const _quick = Duration(seconds: 5);
+
   void _redraw() {
     if (mounted) setState(() {});
   }
@@ -56,13 +60,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
     List<dynamic>? data;
     var offline = false;
     try {
-      data = await widget.api.call('GET', '/lessons') as List;
+      data = await widget.api.call('GET', '/lessons', null, _quick) as List;
       await widget.api.prefs.setString('library', jsonEncode(data));
     } catch (_) {
       offline = true;
       final cached = widget.api.prefs.getString('library');
       if (cached != null) data = jsonDecode(cached) as List;
     }
+    if (!offline) _syncBookmarks();
     if (!mounted) return;
     setState(() {
       _lessons = [
@@ -75,8 +80,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
     });
   }
 
-  void _message(String text) => ScaffoldMessenger.of(context)
-      .showSnackBar(SnackBar(content: Text(text)));
+  /// Sends bookmarks made offline and keeps the downloaded PDFs' bookmarks
+  /// up to date on the device. Quiet: failures just wait for next time.
+  Future<void> _syncBookmarks() async {
+    final downloaded = [
+      for (final id in _offline.lessonIds) _offline.lesson(id),
+    ].whereType<Lesson>();
+    await BookmarkStore(widget.api).syncDownloaded(downloaded);
+  }
+
+  void _message(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _toggleFavourite(LessonSummary lesson) async {
     final wanted = !lesson.favourite;
@@ -93,11 +107,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _open(LessonSummary summary) async {
     Lesson? lesson = _offline.lesson(summary.id);
-    try {
-      lesson = Lesson.fromJson(await widget.api
-          .call('GET', '/lessons/${summary.id}') as Map<String, dynamic>);
-    } catch (_) {
-      // Fall back to the downloaded copy.
+    // Known to be offline and downloaded: don't wait for the server at all.
+    if (lesson == null || !_isOffline) {
+      try {
+        lesson = Lesson.fromJson(
+            await widget.api.call('GET', '/lessons/${summary.id}', null, _quick)
+                as Map<String, dynamic>);
+      } catch (_) {
+        // Fall back to the downloaded copy.
+      }
     }
     if (!mounted) return;
     if (lesson == null) {
@@ -188,9 +206,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               padding: EdgeInsets.fromLTRB(12 + indent, 12, 12, 12),
               child: Row(
                 children: [
-                  Icon(row.expanded
-                      ? Icons.expand_more
-                      : Icons.chevron_right),
+                  Icon(row.expanded ? Icons.expand_more : Icons.chevron_right),
                   const SizedBox(width: 4),
                   Icon(row.expanded ? Icons.folder_open : Icons.folder),
                   const SizedBox(width: 12),
