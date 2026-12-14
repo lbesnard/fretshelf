@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../bookmark_sync.dart';
 import '../models.dart';
 
 /// Asks for a short name. Returns null if cancelled.
@@ -37,50 +38,39 @@ Future<String?> askName(BuildContext context,
 
 /// The user's bookmarks in one PDF. A bookmark's `start` is its page number.
 class PageBookmarks {
-  PageBookmarks(this.api, this.itemId, this.onChanged);
+  PageBookmarks(this.api, this.itemId, this.onChanged)
+      : store = BookmarkStore(api) {
+    all = store.read(itemId);
+  }
 
   final Api api;
   final String itemId;
   final VoidCallback onChanged;
+  final BookmarkStore store;
   List<Chapter> all = [];
 
   bool has(int page) => all.any((b) => b.start.round() == page);
 
+  /// Shows what is on the device at once, then catches up with the server.
   Future<void> load() async {
-    try {
-      final info = await api.call('GET', '/items/$itemId') as Map;
-      all = [
-        for (final b in info['bookmarks'] as List)
-          Chapter.fromJson(b as Map<String, dynamic>),
-      ];
-      onChanged();
-    } catch (_) {
-      // Offline: the PDF works without bookmarks.
-    }
+    all = await store.refresh(itemId);
+    onChanged();
   }
 
-  Future<void> _change(
-      BuildContext context, Future<dynamic> Function() request) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await request();
-      await load();
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('$e')));
-    }
+  /// Saved on the device first, so it works offline; sent in the background.
+  Future<void> _change(Future<List<Chapter>> Function() change) async {
+    all = await change();
+    onChanged();
+    if (await store.flush()) await load();
   }
 
   /// Asks for an optional name, then bookmarks [page].
   Future<void> add(BuildContext context, int page) async {
     final name = await askName(context,
         title: 'Bookmark page $page', hint: 'Name (optional)');
-    if (name == null || !context.mounted) return;
-    await _change(
-        context,
-        () => api.call('POST', '/items/$itemId/bookmarks', {
-              'start': page,
-              'title': name.trim().isEmpty ? 'Page $page' : name.trim(),
-            }));
+    if (name == null) return;
+    await _change(() => store.add(
+        itemId, page, name.trim().isEmpty ? 'Page $page' : name.trim()));
   }
 
   void show(BuildContext context, int page, ValueChanged<int> onGo) {
@@ -119,10 +109,8 @@ class PageBookmarks {
                           !context.mounted) {
                         return;
                       }
-                      await _change(
-                          context,
-                          () => api.call('PUT', '/bookmarks/${mark.bookmarkId}',
-                              {'title': name.trim()}));
+                      await _change(() =>
+                          store.rename(itemId, mark.bookmarkId!, name.trim()));
                     },
                   ),
                   IconButton(
@@ -130,10 +118,7 @@ class PageBookmarks {
                     icon: const Icon(Icons.delete_outline),
                     onPressed: () {
                       Navigator.pop(sheet);
-                      _change(
-                          context,
-                          () => api.call(
-                              'DELETE', '/bookmarks/${mark.bookmarkId}'));
+                      _change(() => store.remove(itemId, mark.bookmarkId!));
                     },
                   ),
                 ],
