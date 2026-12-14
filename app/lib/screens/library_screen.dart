@@ -9,6 +9,7 @@ import '../downloads.dart';
 import '../models.dart';
 import '../bookmark_sync.dart';
 import '../offline.dart';
+import '../sync_queue.dart';
 import '../tree.dart';
 import '../widgets/theme_button.dart';
 import 'folders_screen.dart';
@@ -69,11 +70,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     if (!offline) _syncBookmarks();
     if (!mounted) return;
+    final lessons = [
+      for (final l in data ?? [])
+        LessonSummary.fromJson(l as Map<String, dynamic>),
+    ];
+    // Hearts changed while offline show at once.
+    SyncQueue(widget.api).applyToSummaries(lessons);
     setState(() {
-      _lessons = [
-        for (final l in data ?? [])
-          LessonSummary.fromJson(l as Map<String, dynamic>),
-      ];
+      _lessons = lessons;
       _loading = false;
       _isOffline = offline;
       if (offline && _offline.supported) _filter = LibraryFilter.downloaded;
@@ -83,10 +87,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
   /// Sends bookmarks made offline and keeps the downloaded PDFs' bookmarks
   /// up to date on the device. Quiet: failures just wait for next time.
   Future<void> _syncBookmarks() async {
+    await SyncQueue(widget.api).flush();
     final downloaded = [
       for (final id in _offline.lessonIds) _offline.lesson(id),
     ].whereType<Lesson>();
+    for (final lesson in downloaded) {
+      await _offline.ensureCover(lesson.id);
+    }
     await BookmarkStore(widget.api).syncDownloaded(downloaded);
+  }
+
+  Future<void> _toggleOfflineMode() async {
+    final on = !widget.api.offlineMode;
+    await widget.api.setOfflineMode(on);
+    if (on) {
+      _message('Offline mode: nothing is sent until you turn it off');
+    }
+    setState(() => _loading = true);
+    await _load(); // off: catches up with the server
+    if (!on) await _syncBookmarks();
   }
 
   void _message(String text) =>
@@ -95,20 +114,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Future<void> _toggleFavourite(LessonSummary lesson) async {
     final wanted = !lesson.favourite;
     setState(() => lesson.favourite = wanted);
-    try {
-      await widget.api
-          .call(wanted ? 'PUT' : 'DELETE', '/favourites/${lesson.id}');
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => lesson.favourite = !wanted);
-      _message('Could not save favourite');
-    }
+    // Kept on the device; the server gets it when it can.
+    await SyncQueue(widget.api).put(SyncQueue.favouriteKey(lesson.id),
+        wanted ? 'PUT' : 'DELETE', '/favourites/${lesson.id}');
   }
 
   Future<void> _open(LessonSummary summary) async {
     Lesson? lesson = _offline.lesson(summary.id);
     // Known to be offline and downloaded: don't wait for the server at all.
-    if (lesson == null || !_isOffline) {
+    if (lesson == null || !(_isOffline || widget.api.offlineMode)) {
       try {
         lesson = Lesson.fromJson(
             await widget.api.call('GET', '/lessons/${summary.id}', null, _quick)
@@ -122,6 +136,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _message('This lesson is not available offline');
       return;
     }
+    // What you did offline and hasn't reached the server yet.
+    SyncQueue(widget.api).applyTo(lesson);
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => StudyScreen(
           api: widget.api,
@@ -291,6 +307,25 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  Widget _coverImage(LessonSummary lesson, Widget icon) {
+    // A downloaded lesson keeps its cover on the device.
+    final saved = _offline.coverPath(lesson.id);
+    if (saved != null) {
+      return Image(
+        image: _offline.fileImage(saved),
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => icon,
+      );
+    }
+    if (widget.api.offlineMode) return icon;
+    return Image.network(
+      widget.api.coverUri(lesson.id).toString(),
+      fit: BoxFit.cover,
+      frameBuilder: (_, image, frame, __) => frame == null ? icon : image,
+      errorBuilder: (_, __, ___) => icon,
+    );
+  }
+
   /// The cover, or an icon while it loads and when there is none.
   Widget _cover(LessonSummary lesson, double width) {
     final icon = ColoredBox(
@@ -302,12 +337,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       height: width * 1.4,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(4),
-        child: Image.network(
-          widget.api.coverUri(lesson.id).toString(),
-          fit: BoxFit.cover,
-          frameBuilder: (_, image, frame, __) => frame == null ? icon : image,
-          errorBuilder: (_, __, ___) => icon,
-        ),
+        child: _coverImage(lesson, icon),
       ),
     );
   }
@@ -341,6 +371,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 widget.api.prefs.setBool('tree_view', _tree);
               },
               icon: Icon(_tree ? Icons.view_list : Icons.account_tree)),
+          if (_offline.supported)
+            IconButton(
+                tooltip: widget.api.offlineMode
+                    ? 'Offline mode is on: tap to use the server'
+                    : 'Offline mode: use only downloaded lessons',
+                onPressed: _toggleOfflineMode,
+                icon: Icon(widget.api.offlineMode
+                    ? Icons.cloud_off
+                    : Icons.cloud_outlined),
+                color: widget.api.offlineMode ? Colors.orangeAccent : null),
           ThemeButton(api: widget.api),
           IconButton(
               tooltip: 'Refresh',

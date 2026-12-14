@@ -120,7 +120,7 @@ class BookmarkStore {
           }
         } on ApiException catch (e) {
           // 401: not signed in, try later. Other errors won't fix themselves.
-          if (e.status == 401) return false;
+          if (e.status == 401 || e.status == 0) return false;
         } catch (_) {
           return false;
         }

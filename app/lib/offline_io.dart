@@ -42,6 +42,34 @@ class Offline {
     return path != null && File(path).existsSync() ? path : null;
   }
 
+  /// The saved cover picture, if the lesson is downloaded and had one.
+  String? coverPath(String lessonId) {
+    final path = _entry(lessonId)?['cover'] as String?;
+    return path != null && File(path).existsSync() ? path : null;
+  }
+
+  /// Saves the cover of a downloaded lesson (also those downloaded before
+  /// covers were kept). Needs the server; quietly does nothing without it.
+  Future<void> ensureCover(String lessonId) async {
+    final entry = _entry(lessonId);
+    if (entry == null || coverPath(lessonId) != null || api.offlineMode) return;
+    try {
+      final response = await http.Client()
+          .get(api.coverUri(lessonId))
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final folder = await _folder(lessonId);
+        await folder.create(recursive: true);
+        final file = File('${folder.path}/cover.jpg');
+        await file.writeAsBytes(response.bodyBytes);
+        entry['cover'] = file.path;
+        await api.prefs.setString('$_prefix$lessonId', jsonEncode(entry));
+      }
+    } catch (_) {
+      // Offline, or still being rendered: next time.
+    }
+  }
+
   Future<Directory> _folder(String lessonId) async {
     final root = await getApplicationDocumentsDirectory();
     return Directory('${root.path}/lessons/$lessonId');
@@ -93,8 +121,8 @@ class Offline {
       if (!target.existsSync()) {
         onStatus('Downloading $step…');
         final partial = File('${target.path}.part');
-        final response = await http.Client().send(
-            http.Request('GET', api.fileUri(item.id, quality: smaller)));
+        final response = await http.Client()
+            .send(http.Request('GET', api.fileUri(item.id, quality: smaller)));
         if (response.statusCode != 200) {
           throw ApiException(response.statusCode, 'Download failed');
         }
@@ -107,6 +135,7 @@ class Offline {
       '$_prefix${lesson.id}',
       jsonEncode({'lesson': lesson.toJson(), 'files': files}),
     );
+    await ensureCover(lesson.id);
   }
 
   Future<void> remove(String lessonId) async {

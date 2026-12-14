@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../sync_queue.dart';
 import '../downloads.dart';
 import '../fullscreen.dart';
 import '../metronome/controller.dart';
@@ -179,29 +180,25 @@ class _StudyScreenState extends State<StudyScreen> {
   }
 
   Future<void> _saveLink(PageLink link) async {
-    try {
-      await widget.api.call(
-          'PUT',
-          '/lessons/${widget.lesson.id}/links/${link.mediaId}',
-          {'document_id': link.documentId, 'page': link.page});
-      if (!mounted) return;
-      setState(() => widget.lesson.links[link.mediaId] = link);
-      _message('Linked: this will open with the video');
-    } catch (_) {
-      if (mounted) _message('Could not save the link');
-    }
+    // Kept on the device first; the server gets it when it can.
+    await SyncQueue(widget.api).put(
+        SyncQueue.linkKey(widget.lesson.id, link.mediaId),
+        'PUT',
+        '/lessons/${widget.lesson.id}/links/${link.mediaId}',
+        {'document_id': link.documentId, 'page': link.page});
+    if (!mounted) return;
+    setState(() => widget.lesson.links[link.mediaId] = link);
+    _message('Linked: this will open with the video');
   }
 
   Future<void> _removeLink(String mediaId) async {
-    try {
-      await widget.api
-          .call('DELETE', '/lessons/${widget.lesson.id}/links/$mediaId');
-      if (!mounted) return;
-      setState(() => widget.lesson.links.remove(mediaId));
-      _message('Link removed');
-    } catch (_) {
-      if (mounted) _message('Could not remove the link');
-    }
+    await SyncQueue(widget.api).put(
+        SyncQueue.linkKey(widget.lesson.id, mediaId),
+        'DELETE',
+        '/lessons/${widget.lesson.id}/links/$mediaId');
+    if (!mounted) return;
+    setState(() => widget.lesson.links.remove(mediaId));
+    _message('Link removed');
   }
 
   Widget _linkButton() {
@@ -267,13 +264,9 @@ class _StudyScreenState extends State<StudyScreen> {
   Future<void> _toggleFavourite() async {
     final lesson = widget.lesson;
     final wanted = !lesson.favourite;
-    try {
-      await widget.api
-          .call(wanted ? 'PUT' : 'DELETE', '/favourites/${lesson.id}');
-      if (mounted) setState(() => lesson.favourite = wanted);
-    } catch (_) {
-      if (mounted) _message('Could not save favourite');
-    }
+    setState(() => lesson.favourite = wanted);
+    await SyncQueue(widget.api).put(SyncQueue.favouriteKey(lesson.id),
+        wanted ? 'PUT' : 'DELETE', '/favourites/${lesson.id}');
   }
 
   /// Returns 'original', a height such as '480', or null if cancelled.
