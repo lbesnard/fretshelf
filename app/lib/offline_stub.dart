@@ -14,6 +14,12 @@ class Offline {
   String? coverPath(String lessonId) => null;
   Future<void> ensureCover(String lessonId) async {}
 
+  String get storage => 'internal';
+  Future<Object?> externalRoot() async => null;
+
+  Future<void> moveStorage(String target, void Function(String) onStatus) async =>
+      throw UnsupportedError('No local files on the web');
+
   Future<void> download(Lesson lesson, void Function(String) onStatus,
           {String? quality}) async =>
       throw UnsupportedError('Offline use needs the Android app');

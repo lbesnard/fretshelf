@@ -13,6 +13,7 @@ import '../sync_queue.dart';
 import '../tree.dart';
 import '../widgets/theme_button.dart';
 import 'folders_screen.dart';
+import 'settings_screen.dart';
 import 'study_screen.dart';
 
 class LibraryScreen extends StatefulWidget {
@@ -390,6 +391,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
             onSelected: (choice) async {
               if (choice == 'logout') await widget.api.logout();
               if (choice == 'scan') await _rescan();
+              if (choice == 'settings' && context.mounted) {
+                await Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => SettingsScreen(offline: _offline)));
+                _redraw();
+              }
               if (choice == 'folders' && context.mounted) {
                 await Navigator.of(context).push(MaterialPageRoute<void>(
                     builder: (_) => FoldersScreen(api: widget.api)));
@@ -397,6 +403,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
               }
             },
             itemBuilder: (_) => [
+              if (_offline.supported)
+                const PopupMenuItem(value: 'settings', child: Text('Settings')),
               if (widget.api.isAdmin) ...[
                 const PopupMenuItem(
                     value: 'folders', child: Text('Organise folders')),

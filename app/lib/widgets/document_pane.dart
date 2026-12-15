@@ -651,7 +651,9 @@ class DocumentPaneState extends State<DocumentPane>
                       ),
                     if (_twoUp)
                       IconButton(
-                        tooltip: 'First page on its own',
+                        tooltip: _coverAlone
+                            ? 'Pairs are 2+3, 4+5… (tap for 1+2, 3+4…)'
+                            : 'Pairs are 1+2, 3+4… (tap to show page 1 alone, then 2+3…)',
                         isSelected: _coverAlone,
                         onPressed: _toggleCover,
                         icon: const Icon(Icons.looks_one_outlined),
