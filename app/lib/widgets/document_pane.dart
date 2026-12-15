@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/gestures.dart';
@@ -95,6 +96,19 @@ class DocumentPaneState extends State<DocumentPane>
     _fitAfterRelayout();
   }
 
+  // The toolbar fades out after a few seconds untouched, and back on a touch.
+  static const _barIdle = Duration(seconds: 5);
+  bool _barVisible = true;
+  Timer? _barTimer;
+
+  void _wakeBar() {
+    _barTimer?.cancel();
+    _barTimer = Timer(_barIdle, () {
+      if (mounted) setState(() => _barVisible = false);
+    });
+    if (!_barVisible) setState(() => _barVisible = true);
+  }
+
   // For turning pages with the mouse wheel or a swipe.
   final _fingers = <int>{};
   Offset _swipeStart = Offset.zero;
@@ -136,10 +150,12 @@ class DocumentPaneState extends State<DocumentPane>
     final saved = widget.item.progress?.round() ?? 1;
     if (!_isImage && saved > 1) _page = saved;
     if (!_isImage) _bookmarks.load();
+    _wakeBar();
   }
 
   @override
   void dispose() {
+    _barTimer?.cancel();
     _ticker.dispose();
     _zoom.dispose();
     super.dispose();
@@ -331,6 +347,7 @@ class DocumentPaneState extends State<DocumentPane>
   }
 
   void _pointerDown(PointerDownEvent event) {
+    _wakeBar();
     if (_fingers.isEmpty) {
       _swipeStart = event.position;
       _pinched = false;
@@ -511,9 +528,13 @@ class DocumentPaneState extends State<DocumentPane>
       onPointerSignal: _wheel,
       onPointerDown: _pointerDown,
       onPointerMove: (e) {
+        _wakeBar();
         if (_ticker.isActive && _fingers.length == 1) _nudge(-e.delta.dy);
       },
-      onPointerUp: _pointerUp,
+      onPointerUp: (e) {
+        _wakeBar();
+        _pointerUp(e);
+      },
       onPointerCancel: (e) => _fingers.remove(e.pointer),
       child: local != null
           ? PdfViewer.file(local,
@@ -568,7 +589,12 @@ class DocumentPaneState extends State<DocumentPane>
           bottom: 8,
           left: 4,
           right: 4,
-          child: Center(
+          child: IgnorePointer(
+            ignoring: !_barVisible,
+            child: AnimatedOpacity(
+              opacity: _barVisible ? 1 : 0,
+              duration: const Duration(milliseconds: 300),
+              child: Center(
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Material(
@@ -654,6 +680,8 @@ class DocumentPaneState extends State<DocumentPane>
                   ],
                 ),
               ),
+            ),
+          ),
             ),
           ),
         ),
