@@ -23,7 +23,15 @@ class _NativeEngine implements ClickEngine {
     }
     await _player.stop();
     await _player.setVolume(volume);
-    await _player.play(BytesSource(wavBytes(bar, rate), mimeType: 'audio/wav'));
+    // The player's own loop can hiccup where the file ends and starts again,
+    // which was heard at the end of every bar. Many bars in one file move
+    // that point to about every half minute.
+    final copies = (30 * rate / bar.length).ceil().clamp(1, 64);
+    final tiled = Float32List(bar.length * copies);
+    for (var i = 0; i < copies; i++) {
+      tiled.setRange(i * bar.length, (i + 1) * bar.length, bar);
+    }
+    await _player.play(BytesSource(wavBytes(tiled, rate), mimeType: 'audio/wav'));
   }
 
   @override
