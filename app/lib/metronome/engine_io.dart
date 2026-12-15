@@ -1,13 +1,46 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/services.dart';
 
 import 'engine_base.dart';
 import 'settings.dart';
 
-ClickEngine createEngine() => _NativeEngine();
+ClickEngine createEngine() =>
+    Platform.isAndroid ? _AndroidEngine() : _PlayerEngine();
 
-class _NativeEngine implements ClickEngine {
+/// Android: the bar is looped by an AudioTrack (see MainActivity.kt), which
+/// repeats it with no gap. The media player used elsewhere hiccups at the
+/// loop point.
+class _AndroidEngine implements ClickEngine {
+  static const _channel = MethodChannel('fretshelf/metronome');
+
+  @override
+  Future<void> play(Float32List bar, int rate, double volume) {
+    final pcm = ByteData(bar.length * 2);
+    for (var i = 0; i < bar.length; i++) {
+      pcm.setInt16(i * 2, (bar[i] * 32767).round(), Endian.little);
+    }
+    return _channel.invokeMethod('play', {
+      'pcm': pcm.buffer.asUint8List(),
+      'rate': rate,
+      'volume': volume,
+    });
+  }
+
+  @override
+  Future<void> setVolume(double volume) =>
+      _channel.invokeMethod('volume', {'volume': volume});
+
+  @override
+  Future<void> stop() => _channel.invokeMethod('stop');
+
+  @override
+  void dispose() => _channel.invokeMethod('stop');
+}
+
+class _PlayerEngine implements ClickEngine {
   final _player = AudioPlayer();
   bool _configured = false;
 
@@ -23,15 +56,7 @@ class _NativeEngine implements ClickEngine {
     }
     await _player.stop();
     await _player.setVolume(volume);
-    // The player's own loop can hiccup where the file ends and starts again,
-    // which was heard at the end of every bar. Many bars in one file move
-    // that point to about every half minute.
-    final copies = (30 * rate / bar.length).ceil().clamp(1, 64);
-    final tiled = Float32List(bar.length * copies);
-    for (var i = 0; i < copies; i++) {
-      tiled.setRange(i * bar.length, (i + 1) * bar.length, bar);
-    }
-    await _player.play(BytesSource(wavBytes(tiled, rate), mimeType: 'audio/wav'));
+    await _player.play(BytesSource(wavBytes(bar, rate), mimeType: 'audio/wav'));
   }
 
   @override
