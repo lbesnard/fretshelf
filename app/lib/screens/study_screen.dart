@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../api.dart';
 import '../sync_queue.dart';
@@ -13,6 +14,7 @@ import '../offline.dart';
 import '../widgets/document_pane.dart';
 import '../widgets/media_pane.dart';
 import '../widgets/metronome_drawer.dart';
+import '../widgets/metronome_icon.dart';
 import '../widgets/pane.dart';
 import '../widgets/split_view.dart';
 import '../widgets/theme_button.dart';
@@ -67,10 +69,28 @@ class _StudyScreenState extends State<StudyScreen> {
     if (mounted) setState(() {});
   }
 
+  // Keeps the screen from dimming while you play along. Remembered.
+  late bool _keepAwake = widget.api.prefs.getBool('keep_awake') ?? false;
+
+  Future<void> _applyKeepAwake() async {
+    try {
+      await (_keepAwake ? WakelockPlus.enable() : WakelockPlus.disable());
+    } catch (_) {
+      // No wake lock on this platform or browser.
+    }
+  }
+
+  void _toggleKeepAwake() {
+    setState(() => _keepAwake = !_keepAwake);
+    widget.api.prefs.setBool('keep_awake', _keepAwake);
+    _applyKeepAwake();
+  }
+
   @override
   void initState() {
     super.initState();
     widget.downloads.addListener(_redraw);
+    if (_keepAwake) _applyKeepAwake();
     final view = WidgetsBinding.instance.platformDispatcher.views.first;
     final portrait = view.physicalSize.height > view.physicalSize.width;
     final saved = widget.api.prefs.getInt('view_mode') ??
@@ -97,6 +117,7 @@ class _StudyScreenState extends State<StudyScreen> {
     widget.downloads.removeListener(_redraw);
     _metronome.dispose();
     _stopListening();
+    if (_keepAwake) WakelockPlus.disable().catchError((_) {});
     if (_fullscreen) setFullscreen(false);
     super.dispose();
   }
@@ -551,14 +572,23 @@ class _StudyScreenState extends State<StudyScreen> {
                     onPressed: _showShortcuts,
                     icon: const Icon(Icons.keyboard_outlined)),
               ThemeButton(api: widget.api),
+              IconButton(
+                tooltip: _keepAwake
+                    ? 'Screen stays on: tap to let it sleep'
+                    : 'Keep the screen on',
+                isSelected: _keepAwake,
+                onPressed: _toggleKeepAwake,
+                icon: const Icon(Icons.lightbulb_outline),
+                selectedIcon: const Icon(Icons.lightbulb),
+              ),
               ListenableBuilder(
                 listenable: _metronome,
                 builder: (context, _) => IconButton(
                   tooltip: 'Metronome (N starts and stops it)',
                   isSelected: _metronome.running,
                   onPressed: () => _scaffold.currentState?.openEndDrawer(),
-                  icon: const Icon(Icons.music_note_outlined),
-                  selectedIcon: const Icon(Icons.music_note),
+                  icon: const MetronomeIcon(),
+                  selectedIcon: const MetronomeIcon(filled: true),
                 ),
               ),
               IconButton(

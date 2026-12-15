@@ -70,9 +70,109 @@ class Offline {
     }
   }
 
+  static const _storageKey = 'offline_storage';
+
+  /// Whether downloads go to the 'internal' storage (the default) or to
+  /// 'external' storage, such as an SD card.
+  String get storage =>
+      api.prefs.getString(_storageKey) == 'external' ? 'external' : 'internal';
+
+  Future<Directory> _internalRoot() => getApplicationDocumentsDirectory();
+
+  /// App folder on external storage. Prefers a removable card to the
+  /// device's shared storage. Null when the device has neither.
+  Future<Directory?> externalRoot() async {
+    try {
+      final dirs = await getExternalStorageDirectories();
+      if (dirs == null || dirs.isEmpty) return null;
+      return dirs.length > 1 ? dirs.last : dirs.first;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Directory> _root() async {
+    if (storage == 'external') {
+      final external = await externalRoot();
+      if (external != null) return external;
+    }
+    return _internalRoot();
+  }
+
   Future<Directory> _folder(String lessonId) async {
-    final root = await getApplicationDocumentsDirectory();
+    final root = await _root();
     return Directory('${root.path}/lessons/$lessonId');
+  }
+
+  /// Moves every downloaded lesson to [target] ('internal' or 'external')
+  /// and makes it the place for new downloads. Nothing is deleted from the
+  /// old place until the copy is complete, so a failure loses nothing.
+  Future<void> moveStorage(String target, void Function(String) onStatus) async {
+    if (target == storage) return;
+    final from = await _root();
+    final to = target == 'external' ? await externalRoot() : await _internalRoot();
+    if (to == null) throw StateError('No external storage found');
+    final source = Directory('${from.path}/lessons');
+    final destination = Directory('${to.path}/lessons');
+    if (source.path == destination.path) {
+      await api.prefs.setString(_storageKey, target);
+      return;
+    }
+    final ids = lessonIds.toList();
+    final copied = <String>[];
+    try {
+      for (var n = 0; n < ids.length; n++) {
+        onStatus('Moving lesson ${n + 1}/${ids.length}…');
+        final old = Directory('${source.path}/${ids[n]}');
+        if (!old.existsSync()) continue;
+        await _copyFolder(old, Directory('${destination.path}/${ids[n]}'));
+        copied.add(ids[n]);
+      }
+    } catch (_) {
+      // Put things back as they were.
+      for (final id in copied) {
+        final partial = Directory('${destination.path}/$id');
+        if (partial.existsSync()) await partial.delete(recursive: true);
+      }
+      rethrow;
+    }
+    // Point the saved lessons at their new files.
+    for (final id in ids) {
+      final entry = _entry(id);
+      if (entry == null) continue;
+      String? moved(String? path) => path != null &&
+              path.startsWith('${source.path}/')
+          ? '${destination.path}${path.substring(source.path.length)}'
+          : path;
+      final files = entry['files'] as Map?;
+      if (files != null) {
+        entry['files'] = {
+          for (final e in files.entries) e.key: moved(e.value as String?),
+        };
+      }
+      if (entry['cover'] != null) entry['cover'] = moved(entry['cover'] as String?);
+      await api.prefs.setString('$_prefix$id', jsonEncode(entry));
+    }
+    await api.prefs.setString(_storageKey, target);
+    onStatus('Cleaning up…');
+    for (final id in copied) {
+      final old = Directory('${source.path}/$id');
+      if (old.existsSync()) await old.delete(recursive: true);
+    }
+  }
+
+  Future<void> _copyFolder(Directory from, Directory to) async {
+    await to.create(recursive: true);
+    await for (final entity in from.list(followLinks: false)) {
+      final name = entity.path.substring(from.path.length + 1);
+      if (entity is File) {
+        final partial = File('${to.path}/$name.moving');
+        await entity.copy(partial.path);
+        await partial.rename('${to.path}/$name');
+      } else if (entity is Directory) {
+        await _copyFolder(entity, Directory('${to.path}/$name'));
+      }
+    }
   }
 
   /// [quality] ('720', '480' or '360') downloads smaller copies of the
