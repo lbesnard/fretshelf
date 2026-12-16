@@ -27,7 +27,7 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "stop" -> {
-                        release()
+                        stopTrack()
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -39,7 +39,7 @@ class MainActivity : FlutterActivity() {
     // buffer: no gap where it wraps, however short the bar. No audio focus is
     // requested, so a video carries on playing underneath.
     private fun play(pcm: ByteArray, rate: Int, volume: Float) {
-        release()
+        stopTrack()
         val t = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -64,16 +64,16 @@ class MainActivity : FlutterActivity() {
         track = t
     }
 
-    private fun release() {
+    private fun stopTrack() {
         track?.let {
             try { it.stop() } catch (_: IllegalStateException) {}
-            it.release()
+            it.stopTrack()
         }
         track = null
     }
 
     override fun onDestroy() {
-        release()
+        stopTrack()
         super.onDestroy()
     }
 }
