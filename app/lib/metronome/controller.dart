@@ -43,8 +43,10 @@ class MetronomeController extends ChangeNotifier {
   Future<void> _play() async {
     _clock
       ..reset()
-      ..start();
+      ..stop();
     await engine.play(settings.bar(), sampleRate, settings.volume);
+    // The beat display counts from when the sound really began.
+    if (running) _clock.start();
   }
 
   void _follow() {
