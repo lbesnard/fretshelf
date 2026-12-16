@@ -26,12 +26,18 @@ class StudyScreen extends StatefulWidget {
     required this.offline,
     required this.downloads,
     required this.lesson,
+    this.startItemId,
+    this.startPage,
   });
 
   final Api api;
   final Offline offline;
   final Downloads downloads;
   final Lesson lesson;
+
+  /// Opens this PDF at this page, as from a favourite page.
+  final String? startItemId;
+  final int? startPage;
 
   @override
   State<StudyScreen> createState() => _StudyScreenState();
@@ -107,6 +113,7 @@ class _StudyScreenState extends State<StudyScreen> {
     if (started >= 0) _track = started;
     if (_isSplit(_mode)) _split = _mode;
     _applyLink();
+    _openStartPage();
     _stopListening = listenFullscreenExit(() {
       if (mounted) setState(_leftFullscreen);
     });
@@ -175,6 +182,16 @@ class _StudyScreenState extends State<StudyScreen> {
         _autoPlay = true;
         _applyLink();
       });
+
+  /// Goes to the page a favourite points at, and makes sure the PDF is shown.
+  void _openStartPage() {
+    final n = _documents.indexWhere((d) => d.id == widget.startItemId);
+    final page = widget.startPage;
+    if (n < 0 || page == null) return;
+    _document = n;
+    _documents[n].progress = page.toDouble();
+    if (_mode == ViewMode.video) _mode = _split;
+  }
 
   /// Opens the PDF page linked to the current video or audio file.
   void _applyLink() {
@@ -472,6 +489,7 @@ class _StudyScreenState extends State<StudyScreen> {
             api: widget.api,
             offline: widget.offline,
             lessonId: lesson.id,
+            lessonTitle: lesson.title,
             item: _documents[_document],
             onPreviousDocument:
                 _document > 0 ? () => setState(() => _document--) : null,

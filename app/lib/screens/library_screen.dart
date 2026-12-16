@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../api.dart';
 import '../downloads.dart';
+import '../favourite_pages.dart';
 import '../models.dart';
 import '../bookmark_sync.dart';
 import '../offline.dart';
@@ -120,13 +121,59 @@ class _LibraryScreenState extends State<LibraryScreen> {
         wanted ? 'PUT' : 'DELETE', '/favourites/${lesson.id}');
   }
 
-  Future<void> _open(LessonSummary summary) async {
-    Lesson? lesson = _offline.lesson(summary.id);
+  Future<void> _open(LessonSummary summary) => _openLesson(summary.id);
+
+  /// Lists the hearted PDF pages; one tap opens the lesson at that page.
+  Future<void> _showFavouritePages() async {
+    final hearts = FavouritePages(widget.api);
+    final chosen = await showModalBottomSheet<FavouritePage>(
+      context: context,
+      builder: (sheet) => StatefulBuilder(
+        builder: (sheet, redraw) {
+          final pages = hearts.all();
+          if (pages.isEmpty) {
+            return const Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                  'No favourite pages yet. In a PDF, open Bookmarks and tap '
+                  'the heart on one.'),
+            );
+          }
+          return ListView(
+            children: [
+              for (final f in pages)
+                ListTile(
+                  leading: const Icon(Icons.favorite, color: Colors.redAccent),
+                  title: Text(f.title),
+                  subtitle: Text('${f.lessonTitle} · p. ${f.page}'),
+                  onTap: () => Navigator.pop(sheet, f),
+                  trailing: IconButton(
+                    tooltip: 'Remove from favourite pages',
+                    icon: const Icon(Icons.close),
+                    onPressed: () async {
+                      await hearts.remove(f.itemId, f.page);
+                      redraw(() {});
+                    },
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+    if (chosen != null) {
+      await _openLesson(chosen.lessonId,
+          itemId: chosen.itemId, page: chosen.page);
+    }
+  }
+
+  Future<void> _openLesson(String id, {String? itemId, int? page}) async {
+    Lesson? lesson = _offline.lesson(id);
     // Known to be offline and downloaded: don't wait for the server at all.
     if (lesson == null || !(_isOffline || widget.api.offlineMode)) {
       try {
         lesson = Lesson.fromJson(
-            await widget.api.call('GET', '/lessons/${summary.id}', null, _quick)
+            await widget.api.call('GET', '/lessons/$id', null, _quick)
                 as Map<String, dynamic>);
       } catch (_) {
         // Fall back to the downloaded copy.
@@ -144,7 +191,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
           api: widget.api,
           offline: _offline,
           downloads: _downloads,
-          lesson: lesson!),
+          lesson: lesson!,
+          startItemId: itemId,
+          startPage: page),
     ));
     await _load();
   }
@@ -382,6 +431,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ? Icons.cloud_off
                     : Icons.cloud_outlined),
                 color: widget.api.offlineMode ? Colors.orangeAccent : null),
+          IconButton(
+              tooltip: 'Favourite pages',
+              onPressed: _showFavouritePages,
+              icon: const Icon(Icons.bookmark_added_outlined)),
           ThemeButton(api: widget.api),
           IconButton(
               tooltip: 'Refresh',
