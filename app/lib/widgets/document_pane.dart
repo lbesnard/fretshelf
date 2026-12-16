@@ -22,6 +22,7 @@ class DocumentPane extends StatefulWidget {
     required this.api,
     required this.offline,
     required this.lessonId,
+    required this.lessonTitle,
     required this.item,
     this.onPreviousDocument,
     this.onNextDocument,
@@ -33,6 +34,7 @@ class DocumentPane extends StatefulWidget {
   final Api api;
   final Offline offline;
   final String lessonId;
+  final String lessonTitle;
   final LessonItem item;
 
   /// Used when turning past the first or last page. Null if there is none.
@@ -126,7 +128,8 @@ class DocumentPaneState extends State<DocumentPane>
 
   String get _scrollKey => 'scroll_${widget.item.id}';
 
-  late final _bookmarks = PageBookmarks(widget.api, widget.item.id, () {
+  late final _bookmarks = PageBookmarks(
+      widget.api, widget.lessonId, widget.lessonTitle, widget.item.id, () {
     if (mounted) setState(() {});
   });
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../bookmark_sync.dart';
+import '../favourite_pages.dart';
 import '../models.dart';
 
 /// Asks for a short name. Returns null if cancelled.
@@ -38,15 +39,20 @@ Future<String?> askName(BuildContext context,
 
 /// The user's bookmarks in one PDF. A bookmark's `start` is its page number.
 class PageBookmarks {
-  PageBookmarks(this.api, this.itemId, this.onChanged)
-      : store = BookmarkStore(api) {
+  PageBookmarks(
+      this.api, this.lessonId, this.lessonTitle, this.itemId, this.onChanged)
+      : store = BookmarkStore(api),
+        hearts = FavouritePages(api) {
     all = store.read(itemId);
   }
 
   final Api api;
+  final String lessonId;
+  final String lessonTitle;
   final String itemId;
   final VoidCallback onChanged;
   final BookmarkStore store;
+  final FavouritePages hearts;
   List<Chapter> all = [];
 
   bool has(int page) => all.any((b) => b.start.round() == page);
@@ -76,7 +82,8 @@ class PageBookmarks {
   void show(BuildContext context, int page, ValueChanged<int> onGo) {
     showModalBottomSheet<void>(
       context: context,
-      builder: (sheet) => ListView(
+      builder: (sheet) => StatefulBuilder(
+        builder: (sheet, redraw) => ListView(
         children: [
           ListTile(
             leading: const Icon(Icons.add),
@@ -98,6 +105,23 @@ class PageBookmarks {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
+                    tooltip: hearts.has(itemId, mark.start.round())
+                        ? 'Remove from favourite pages'
+                        : 'Favourite page: open it from the home screen',
+                    icon: hearts.has(itemId, mark.start.round())
+                        ? const Icon(Icons.favorite, color: Colors.redAccent)
+                        : const Icon(Icons.favorite_border),
+                    onPressed: () async {
+                      await hearts.toggle(FavouritePage(
+                          lessonId: lessonId,
+                          lessonTitle: lessonTitle,
+                          itemId: itemId,
+                          page: mark.start.round(),
+                          title: mark.title));
+                      redraw(() {});
+                    },
+                  ),
+                  IconButton(
                     tooltip: 'Rename bookmark',
                     icon: const Icon(Icons.edit_outlined),
                     onPressed: () async {
@@ -109,6 +133,7 @@ class PageBookmarks {
                           !context.mounted) {
                         return;
                       }
+                      await hearts.rename(itemId, mark.start.round(), name.trim());
                       await _change(() =>
                           store.rename(itemId, mark.bookmarkId!, name.trim()));
                     },
@@ -118,6 +143,7 @@ class PageBookmarks {
                     icon: const Icon(Icons.delete_outline),
                     onPressed: () {
                       Navigator.pop(sheet);
+                      hearts.remove(itemId, mark.start.round());
                       _change(() => store.remove(itemId, mark.bookmarkId!));
                     },
                   ),
@@ -125,6 +151,7 @@ class PageBookmarks {
               ),
             ),
         ],
+      ),
       ),
     );
   }
