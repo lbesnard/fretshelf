@@ -67,7 +67,7 @@ class MainActivity : FlutterActivity() {
     private fun stopTrack() {
         track?.let {
             try { it.stop() } catch (_: IllegalStateException) {}
-            it.stopTrack()
+            it.release()
         }
         track = null
     }
