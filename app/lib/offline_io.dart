@@ -7,15 +7,56 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import 'api.dart';
+import 'fetcher.dart';
 import 'models.dart';
 
 /// Lessons saved on the device. The index lives in preferences, so it
 /// survives app updates just like the files do.
 class Offline {
-  Offline(this.api);
+  Offline(this.api, {Fetcher? fetcher}) : _fetcher = fetcher ?? Fetcher();
 
   final Api api;
+  final Fetcher _fetcher;
   static const _prefix = 'offline.';
+
+  /// Files handed to the downloader and not yet recorded as saved.
+  static const _pendingPrefix = 'pending.';
+
+  Map<String, Map<String, dynamic>> get _pending => {
+        for (final key in api.prefs.getKeys())
+          if (key.startsWith(_pendingPrefix))
+            key.substring(_pendingPrefix.length):
+                jsonDecode(api.prefs.getString(key)!) as Map<String, dynamic>,
+      };
+
+  /// Records files that finished downloading while the app was closed.
+  Future<void> recover() async {
+    for (final MapEntry(key: id, value: pending) in _pending.entries) {
+      final path = pending['path'] as String;
+      if (File(path).existsSync()) {
+        await _record(
+            Lesson.fromJson(pending['lesson'] as Map<String, dynamic>),
+            pending['item'] as String,
+            path);
+      } else if (await _fetcher.isActive(id)) {
+        continue;
+      }
+      await api.prefs.remove('$_pendingPrefix$id');
+    }
+  }
+
+  Future<void> _cancelPending(String lessonId, [Set<String>? itemIds]) async {
+    final ids = [
+      for (final MapEntry(key: id, value: pending) in _pending.entries)
+        if ((pending['lesson'] as Map)['id'] == lessonId &&
+            (itemIds == null || itemIds.contains(pending['item'])))
+          id,
+    ];
+    await _fetcher.cancel(ids);
+    for (final id in ids) {
+      await api.prefs.remove('$_pendingPrefix$id');
+    }
+  }
 
   bool get supported => true;
 
@@ -134,6 +175,10 @@ class Offline {
   /// old place until the copy is complete, so a failure loses nothing.
   Future<void> moveStorage(String target, void Function(String) onStatus) async {
     if (target == storage) return;
+    await recover();
+    if (_pending.isNotEmpty) {
+      throw StateError('Wait for the downloads to finish first');
+    }
     final from = await _root();
     final to = target == 'external' ? await externalRoot() : await _internalRoot();
     if (to == null) throw StateError('No external storage found');
@@ -203,66 +248,105 @@ class Offline {
   /// Downloads the files of [lesson] that are not on the device yet, or only
   /// those of them whose id is in [only]. Files already saved are kept.
   ///
+  /// Each file is handed to the downloader as soon as the server has it
+  /// ready, without waiting for the others: on Android they then carry on
+  /// while the app is in the background.
+  ///
   /// [quality] ('720', '480' or '360') downloads smaller copies of the
   /// videos, converted by the server. Null keeps the originals.
   Future<void> download(Lesson lesson, void Function(String) onStatus,
       {String? quality, Set<String>? only}) async {
     final folder = await _folder(lesson.id);
     await folder.create(recursive: true);
+    await recover();
     final wanted = lesson.items
         .where((i) =>
             i.isDownloadable &&
             (only == null || only.contains(i.id)) &&
             filePath(lesson.id, i.id) == null)
         .toList();
-    for (var n = 0; n < wanted.length; n++) {
-      final item = wanted[n];
-      final step = '${n + 1}/${wanted.length}';
+    final percents = <String, int>{};
+    var done = 0;
+    void report() {
+      if (percents.isEmpty) return;
+      // By size, or a small PDF next to a long video would count as half.
+      var got = 0, total = 0;
+      for (final item in wanted) {
+        final size = item.size ?? 1;
+        got += size * (percents[item.id] ?? 0);
+        total += size;
+      }
+      onStatus('Downloading $done/${wanted.length}… ${got ~/ (total == 0 ? 1 : total)}%');
+    }
+
+    Future<void> one(LessonItem item) async {
       var extension = item.path.split('.').last.toLowerCase();
       final smaller = item.kind == 'video' ? quality : null;
-      if (item.isMedia) {
-        var convert = smaller != null;
-        var state = 'needed';
-        if (!convert) {
-          final info = await api.call('GET', '/items/${item.id}') as Map;
-          convert = info['mode'] != 'direct';
-          state = (info['status'] as Map)['state'] as String;
-        }
-        if (convert) {
-          extension = 'mp4';
-          final prepare = '/items/${item.id}/prepare'
-              '${smaller == null ? '' : '?quality=$smaller'}';
-          onStatus('Converting $step…');
-          while (state != 'ready') {
-            final status = await api.call('POST', prepare) as Map;
-            state = status['state'] as String;
-            if (state == 'failed') {
-              throw ApiException(500, 'Could not convert ${item.title}');
-            }
-            if (state != 'ready') {
-              onStatus('$step · ${conversionText(status)}');
-              await Future<void>.delayed(const Duration(seconds: 5));
-            }
-          }
-        }
+      if (item.isMedia && await _convert(item, smaller, onStatus)) {
+        extension = 'mp4';
       }
       final suffix = smaller == null ? '' : '-$smaller';
       final target = File('${folder.path}/${item.id}$suffix.$extension');
+      final id = '${lesson.id}.${item.id}$suffix';
       if (!target.existsSync()) {
-        onStatus('Downloading $step…');
-        final partial = File('${target.path}.part');
-        final response = await http.Client()
-            .send(http.Request('GET', api.fileUri(item.id, quality: smaller)));
-        if (response.statusCode != 200) {
-          throw ApiException(response.statusCode, 'Download failed');
+        await api.prefs.setString(
+            '$_pendingPrefix$id',
+            jsonEncode({
+              'lesson': lesson.toJson(),
+              'item': item.id,
+              'path': target.path,
+            }));
+        percents[item.id] = 0;
+        report();
+        try {
+          await _fetcher.fetch(
+              id, api.fileUri(item.id, quality: smaller), target,
+              title: '${lesson.title} · ${item.title}', onPercent: (percent) {
+            percents[item.id] = percent;
+            report();
+          });
+        } catch (_) {
+          await api.prefs.remove('$_pendingPrefix$id');
+          rethrow;
         }
-        await response.stream.pipe(partial.openWrite());
-        await partial.rename(target.path);
       }
-      // Recorded file by file, so a failure later keeps what has arrived.
+      // Recorded file by file, so a failure elsewhere keeps what has arrived.
       await _record(lesson, item.id, target.path);
+      await api.prefs.remove('$_pendingPrefix$id');
+      percents[item.id] = 100;
+      done++;
+      report();
     }
+
+    // Lets every file finish or fail before reporting the first failure.
+    await Future.wait(wanted.map(one));
     await ensureCover(lesson.id);
+  }
+
+  /// Waits until the server has the file ready. Returns whether what it will
+  /// send is a converted copy.
+  Future<bool> _convert(
+      LessonItem item, String? quality, void Function(String) onStatus) async {
+    var state = 'needed';
+    if (quality == null) {
+      final info = await api.call('GET', '/items/${item.id}') as Map;
+      if (info['mode'] == 'direct') return false;
+      state = (info['status'] as Map)['state'] as String;
+    }
+    final prepare = '/items/${item.id}/prepare'
+        '${quality == null ? '' : '?quality=$quality'}';
+    while (state != 'ready') {
+      final status = await api.call('POST', prepare) as Map;
+      state = status['state'] as String;
+      if (state == 'failed') {
+        throw ApiException(500, 'Could not convert ${item.title}');
+      }
+      if (state != 'ready') {
+        onStatus('${item.title} · ${conversionText(status)}');
+        await Future<void>.delayed(const Duration(seconds: 5));
+      }
+    }
+    return true;
   }
 
   Future<void> _record(Lesson lesson, String itemId, String path) async {
@@ -275,6 +359,7 @@ class Offline {
   /// Deletes some of a lesson's files from the device. Deleting the last one
   /// removes the lesson from the downloads altogether.
   Future<void> removeFiles(String lessonId, Set<String> itemIds) async {
+    await _cancelPending(lessonId, itemIds);
     final entry = _entry(lessonId);
     if (entry == null) return;
     final files = Map<String, dynamic>.from(entry['files'] as Map? ?? const {});
@@ -291,6 +376,7 @@ class Offline {
   }
 
   Future<void> remove(String lessonId) async {
+    await _cancelPending(lessonId);
     final folder = await _folder(lessonId);
     if (folder.existsSync()) await folder.delete(recursive: true);
     await api.prefs.remove('$_prefix$lessonId');

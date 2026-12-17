@@ -58,7 +58,8 @@ def _codecs(info: dict) -> tuple[str | None, str | None, str | None]:
 
 
 def plan(path: Path, kind: str, info: dict | None = None) -> str:
-    """'direct' (serve as is), 'remux' (fast, lossless), 'transcode' (slow),
+    """'direct' (serve as is), 'remux' (fast, lossless), 'audio' (fast: the
+    picture is copied, only the sound is converted), 'transcode' (slow),
     or 'manual' (DVDs: converted once by the user with `fretshelf convert-dvds`)."""
     suffix = path.suffix.lower()
     if kind == "dvd":
@@ -74,6 +75,8 @@ def plan(path: Path, kind: str, info: dict | None = None) -> str:
         return "direct"
     if video_ok and audio_ok:
         return "direct" if suffix in _MP4_FAMILY else "remux"
+    if video_ok:
+        return "audio"
     return "transcode"
 
 
@@ -92,6 +95,8 @@ def ffmpeg_command(source: Path, kind: str, mode: str, target: Path) -> list[str
                  "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", f"{audio_rate}k"]
     elif mode == "remux":
         codec = ["-c", "copy"]
+    elif mode == "audio":
+        codec = ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k"]
     else:
         deinterlace = "yadif=deint=interlaced,scale=trunc(iw/2)*2:trunc(ih/2)*2"
         codec = ["-vf", deinterlace, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
@@ -108,6 +113,17 @@ def progress(line: str, duration: float, elapsed: float) -> dict | None:
     # Too early to guess in the first few seconds.
     eta = round(elapsed * (1 - done) / done) if done > 0 and elapsed >= 3 else None
     return {"progress": round(done, 3), "eta": eta}
+
+
+def progress_message(update: dict, source: Path) -> str:
+    message = f"Converting {update['progress']:.0%}"
+    eta = update.get("eta")
+    if eta is not None:
+        message += f", about {eta} s left" if eta < 60 else f", about {round(eta / 60)} min left"
+    return f"{message}: {source.name}"
+
+
+LOG_EVERY = 60  # seconds between progress lines in the log
 
 
 def run_ffmpeg(command: list[str], duration: float, report) -> None:
@@ -167,14 +183,20 @@ class Converter:
             item_id, source, kind, mode = self._jobs.get()
             self._set(item_id, state="running")
             partial = self.cache / f"{item_id}.part"
-            started = time.monotonic()
+            started = logged = time.monotonic()
             log.info("Converting (%s): %s", mode, source)
+
+            def report(**update):
+                nonlocal logged
+                self._set(item_id, state="running", **update)
+                if time.monotonic() - logged >= LOG_EVERY:
+                    logged = time.monotonic()
+                    log.info("%s", progress_message(update, source))
             try:
                 self.cache.mkdir(parents=True, exist_ok=True)
                 duration = float(probe(source).get("format", {}).get("duration") or 0)
                 run_ffmpeg(
-                    ffmpeg_command(source, kind, mode, partial), duration,
-                    lambda **update: self._set(item_id, state="running", **update),
+                    ffmpeg_command(source, kind, mode, partial), duration, report,
                 )
                 partial.replace(self.target(item_id))
                 self._set(item_id, state="ready")
