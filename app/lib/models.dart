@@ -52,6 +52,7 @@ class LessonItem {
     required this.title,
     required this.section,
     this.progress,
+    this.size,
   });
 
   final String id;
@@ -63,8 +64,14 @@ class LessonItem {
   /// Seconds for media, page number for PDFs.
   double? progress;
 
+  /// Bytes on the server. Null from servers too old to say.
+  final int? size;
+
   bool get isMedia => kind == 'video' || kind == 'audio' || kind == 'dvd';
   bool get isDocument => kind == 'pdf' || kind == 'image';
+
+  /// Whether the file can be kept on the device for offline use.
+  bool get isDownloadable => (isMedia && kind != 'dvd') || isDocument;
 
   String get label => section.isEmpty ? title : '$section · $title';
 
@@ -82,6 +89,7 @@ class LessonItem {
         title: json['title'] as String,
         section: json['section'] as String? ?? '',
         progress: (json['progress'] as num?)?.toDouble(),
+        size: json['size'] as int?,
       );
 
   Map<String, dynamic> toJson() => {
@@ -91,6 +99,7 @@ class LessonItem {
         'title': title,
         'section': section,
         'progress': progress,
+        'size': size,
       };
 }
 

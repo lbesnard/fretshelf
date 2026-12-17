@@ -11,7 +11,7 @@ class _SlowOffline implements Offline {
 
   @override
   Future<void> download(Lesson lesson, void Function(String) onStatus,
-      {String? quality}) {
+      {String? quality, Set<String>? only}) {
     started++;
     onStatus('Downloading 1/2…');
     return finish.future;

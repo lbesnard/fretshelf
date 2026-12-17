@@ -1,30 +1,67 @@
 import 'package:flutter/material.dart';
 
+import 'file_tree.dart';
 import 'models.dart';
 import 'offline.dart';
+import 'screens/files_screen.dart';
 
 /// For messages that must show up whichever screen is open.
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
 
-/// True if the user really wants the copy on this device deleted.
-Future<bool> confirmRemoveDownload(BuildContext context, String title) async {
-  final remove = await showDialog<bool>(
+Future<bool> _confirmDelete(
+    BuildContext context, String title, String text) async {
+  final delete = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Remove download?'),
-      content: Text('The copy of "$title" on this device will be deleted. '
-          'The lesson stays on your server.'),
+      title: Text(title),
+      content: Text(text),
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Keep')),
         FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove')),
+            child: const Text('Delete')),
       ],
     ),
   );
-  return remove ?? false;
+  return delete ?? false;
+}
+
+/// Deletes the whole downloaded copy of a lesson, after asking.
+Future<void> deleteLessonDownload(
+    BuildContext context, Offline offline, String id, String title) async {
+  final size = formatBytes(offline.lessonSize(id));
+  if (await _confirmDelete(
+      context,
+      'Delete the whole lesson?',
+      'Everything saved of "$title" on this device ($size) will be deleted. '
+          'The lesson stays on your server.')) {
+    await offline.remove(id);
+  }
+}
+
+/// Lets the user pick downloaded files and folders of a lesson to delete.
+Future<void> deleteDownloadedFiles(
+    BuildContext context, Offline offline, Lesson lesson) async {
+  final ids = await Navigator.of(context).push(MaterialPageRoute<Set<String>>(
+    builder: (_) => FilesScreen(
+      lesson: lesson,
+      deleting: true,
+      sizeOnDevice: (item) => offline.fileSize(lesson.id, item),
+    ),
+  ));
+  if (ids == null || !context.mounted) return;
+  final size = formatBytes(ids.fold<int>(
+      0, (sum, item) => sum + (offline.fileSize(lesson.id, item) ?? 0)));
+  final files = ids.length == 1 ? 'file' : 'files';
+  if (await _confirmDelete(
+      context,
+      'Delete ${ids.length} $files?',
+      '$size will be freed on this device. '
+          'The files stay on your server.')) {
+    await offline.removeFiles(lesson.id, ids);
+  }
 }
 
 /// Downloads in progress. They belong to the app, not to a screen, so they
@@ -38,13 +75,14 @@ class Downloads extends ChangeNotifier {
   /// What the lesson's download is doing, or null if it is not downloading.
   String? status(String lessonId) => _active[lessonId];
 
-  Future<void> start(Lesson lesson, {String? quality}) async {
+  Future<void> start(Lesson lesson,
+      {String? quality, Set<String>? only}) async {
     final id = lesson.id;
     if (_active.containsKey(id)) return;
     _set(id, 'Starting download…');
     try {
       await offline.download(lesson, (status) => _set(id, status),
-          quality: quality);
+          quality: quality, only: only);
       _message('Saved "${lesson.title}" for offline use');
     } catch (e) {
       _message('Download of "${lesson.title}" failed: $e');

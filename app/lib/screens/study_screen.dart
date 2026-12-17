@@ -7,6 +7,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../api.dart';
 import '../sync_queue.dart';
 import '../downloads.dart';
+import '../file_tree.dart';
 import '../fullscreen.dart';
 import '../metronome/controller.dart';
 import '../models.dart';
@@ -18,6 +19,8 @@ import '../widgets/metronome_icon.dart';
 import '../widgets/pane.dart';
 import '../widgets/split_view.dart';
 import '../widgets/theme_button.dart';
+import '../widgets/not_downloaded.dart';
+import 'files_screen.dart';
 
 class StudyScreen extends StatefulWidget {
   const StudyScreen({
@@ -28,7 +31,12 @@ class StudyScreen extends StatefulWidget {
     required this.lesson,
     this.startItemId,
     this.startPage,
+    this.serverUnreachable = false,
   });
+
+  /// The lesson was opened from its downloaded copy: files that are not on
+  /// the device can't be shown.
+  final bool serverUnreachable;
 
   final Api api;
   final Offline offline;
@@ -75,6 +83,26 @@ class _StudyScreenState extends State<StudyScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Files the user asked to stream although the server seemed away.
+  final _tryAnyway = <String>{};
+
+  bool _unavailable(LessonItem item) =>
+      widget.offline.supported &&
+      item.isDownloadable &&
+      widget.offline.filePath(widget.lesson.id, item.id) == null &&
+      (widget.api.offlineMode ||
+          (widget.serverUnreachable && !_tryAnyway.contains(item.id)));
+
+  Widget _placeholder(LessonItem item) => NotDownloaded(
+        item: item,
+        onDownload: widget.api.offlineMode || _downloading != null
+            ? null
+            : () => _download([item]),
+        onTryAnyway: widget.api.offlineMode
+            ? null
+            : () => setState(() => _tryAnyway.add(item.id)),
+      );
+
   // Keeps the screen from dimming while you play along. Remembered.
   late bool _keepAwake = widget.api.prefs.getBool('keep_awake') ?? false;
 
@@ -112,7 +140,24 @@ class _StudyScreenState extends State<StudyScreen> {
         _media.lastIndexWhere((i) => (i.progress ?? 0) > 0);
     if (started >= 0) _track = started;
     if (_isSplit(_mode)) _split = _mode;
+    // With only part of the lesson on the device, open on what is there.
+    if (_media.isNotEmpty && _unavailable(_media[_track])) {
+      final there = _media.indexWhere((i) => !_unavailable(i));
+      if (there >= 0) {
+        _track = there;
+      } else if (_documents.any((i) => !_unavailable(i))) {
+        _mode = ViewMode.document;
+      }
+    }
     _applyLink();
+    if (_documents.isNotEmpty && _unavailable(_documents[_document])) {
+      final there = _documents.indexWhere((i) => !_unavailable(i));
+      if (there >= 0) {
+        _document = there;
+      } else if (_media.any((i) => !_unavailable(i))) {
+        _mode = ViewMode.video;
+      }
+    }
     _openStartPage();
     _stopListening = listenFullscreenExit(() {
       if (mounted) setState(_leftFullscreen);
@@ -343,21 +388,99 @@ class _StudyScreenState extends State<StudyScreen> {
     return choice;
   }
 
-  Future<void> _toggleDownload() async {
-    final id = widget.lesson.id;
-    if (widget.offline.lessonIds.contains(id)) {
-      if (!await confirmRemoveDownload(context, widget.lesson.title)) return;
-      await widget.offline.remove(id);
-      if (mounted) setState(() {});
-      return;
-    }
+  Future<void> _download(List<LessonItem> items) async {
     String? quality;
-    if (_media.any((i) => i.kind == 'video')) {
+    if (items.any((i) => i.kind == 'video')) {
       final choice = await _askQuality();
       if (choice == null || !mounted) return;
       if (choice != 'original') quality = choice;
     }
-    await widget.downloads.start(widget.lesson, quality: quality);
+    await widget.downloads.start(widget.lesson,
+        quality: quality, only: {for (final i in items) i.id});
+  }
+
+  Future<void> _downloadMenu() async {
+    final lesson = widget.lesson;
+    final offline = widget.offline;
+    final all = lesson.items.where((i) => i.isDownloadable).toList();
+    final missing =
+        all.where((i) => offline.filePath(lesson.id, i.id) == null).toList();
+    final saved = offline.lessonIds.contains(lesson.id);
+    final sizes = missing.map((i) => i.size).whereType<int>();
+    final size = sizes.isEmpty
+        ? null
+        : formatBytes(sizes.fold(0, (a, b) => a + b));
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) {
+        Widget option(String value, IconData icon, String title,
+                [String? detail]) =>
+            ListTile(
+              leading: Icon(icon),
+              title: Text(title),
+              subtitle: detail == null ? null : Text(detail),
+              onTap: () => Navigator.pop(sheet, value),
+            );
+        return SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (saved)
+                  ListTile(
+                    leading:
+                        const Icon(Icons.check_circle, color: Colors.green),
+                    title: Text(
+                        '${all.length - missing.length} of ${all.length} files downloaded'),
+                    subtitle: Text(
+                        '${formatBytes(offline.lessonSize(lesson.id))} on this device'),
+                  ),
+                if (missing.isNotEmpty) ...[
+                  option(
+                      'all',
+                      Icons.download_outlined,
+                      saved ? "Download what's missing" : 'Download all',
+                      [
+                        '${missing.length} ${missing.length == 1 ? 'file' : 'files'}',
+                        if (size != null) size,
+                      ].join(' · ')),
+                  option('choose', Icons.checklist, 'Choose what to download'),
+                ],
+                if (saved) ...[
+                  option('delete', Icons.folder_delete_outlined,
+                      'Choose files or folders to delete'),
+                  option('remove', Icons.delete_outline,
+                      'Delete the whole lesson from this device'),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case 'all':
+        await _download(missing);
+      case 'choose':
+        final ids =
+            await Navigator.of(context).push(MaterialPageRoute<Set<String>>(
+          builder: (_) => FilesScreen(
+            lesson: lesson,
+            deleting: false,
+            sizeOnDevice: (id) => offline.fileSize(lesson.id, id),
+          ),
+        ));
+        if (ids == null || !mounted) return;
+        await _download(missing.where((i) => ids.contains(i.id)).toList());
+      case 'delete':
+        await deleteDownloadedFiles(context, offline, lesson);
+        _redraw();
+      case 'remove':
+        await deleteLessonDownload(context, offline, lesson.id, lesson.title);
+        _redraw();
+    }
   }
 
   static const _shortcuts = [
@@ -469,6 +592,8 @@ class _StudyScreenState extends State<StudyScreen> {
     final downloaded = widget.offline.lessonIds.contains(lesson.id);
     final player = _media.isEmpty
         ? const Center(child: Text('No video or audio in this lesson'))
+        : _unavailable(_media[_track])
+        ? _placeholder(_media[_track])
         : MediaPane(
             key: _player,
             api: widget.api,
@@ -482,6 +607,8 @@ class _StudyScreenState extends State<StudyScreen> {
           );
     final document = _documents.isEmpty
         ? const Center(child: Text('No PDF in this lesson'))
+        : _unavailable(_documents[_document])
+        ? _placeholder(_documents[_document])
         : DocumentPane(
             fullscreen: _fullscreen,
             onFullscreen: _togglePdfFullscreen,
@@ -582,7 +709,17 @@ class _StudyScreenState extends State<StudyScreen> {
           endDrawerEnableOpenDragGesture: false,
           endDrawer: MetronomeDrawer(metronome: _metronome),
           appBar: _fullscreen ? null : AppBar(
-            title: Text(lesson.title),
+            title: downloaded
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(lesson.title, overflow: TextOverflow.ellipsis),
+                      Text(
+                          '${formatBytes(widget.offline.lessonSize(lesson.id))} on this device',
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ],
+                  )
+                : Text(lesson.title),
             actions: [
               if (kIsWeb)
                 IconButton(
@@ -618,11 +755,15 @@ class _StudyScreenState extends State<StudyScreen> {
               ),
               if (widget.offline.supported)
                 IconButton(
-                  tooltip: downloaded ? 'Remove download' : 'Download',
-                  onPressed: _downloading == null ? _toggleDownload : null,
-                  icon: Icon(downloaded
-                      ? Icons.download_done
-                      : Icons.download_outlined),
+                  tooltip: downloaded ? 'Manage download' : 'Download',
+                  onPressed: _downloading == null ? _downloadMenu : null,
+                  icon: Icon(!downloaded
+                      ? Icons.download_outlined
+                      : lesson.items.any((i) =>
+                              i.isDownloadable &&
+                              widget.offline.filePath(lesson.id, i.id) == null)
+                          ? Icons.downloading
+                          : Icons.download_done),
                 ),
               IconButton(
                   tooltip: 'All files',

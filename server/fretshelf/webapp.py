@@ -180,6 +180,12 @@ def create_app(config: Config) -> Flask:
             """,
             g.user["id"], lesson_id,
         )
+        for i in row["items"]:
+            # So the app can say how big a download will be.
+            try:
+                i["size"] = find_item(i["id"])[1].stat().st_size
+            except (HTTPException, OSError):
+                i["size"] = None
         present = {i["id"] for i in row["items"]}
         row["links"] = [
             link for link in db.query(
