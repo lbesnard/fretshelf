@@ -256,13 +256,30 @@ class Offline {
         if (response.statusCode != 200) {
           throw ApiException(response.statusCode, 'Download failed');
         }
-        await response.stream.pipe(partial.openWrite());
+        await _withProgress(response,
+                (percent) => onStatus('Downloading $step… $percent%'))
+            .pipe(partial.openWrite());
         await partial.rename(target.path);
       }
       // Recorded file by file, so a failure later keeps what has arrived.
       await _record(lesson, item.id, target.path);
     }
     await ensureCover(lesson.id);
+  }
+
+  /// Passes the download through, reporting each new whole percent.
+  Stream<List<int>> _withProgress(
+      http.StreamedResponse response, void Function(int) onPercent) {
+    final total = response.contentLength ?? 0;
+    if (total <= 0) return response.stream;
+    var received = 0;
+    var shown = -1;
+    return response.stream.map((chunk) {
+      received += chunk.length;
+      final percent = received * 100 ~/ total;
+      if (percent != shown) onPercent(shown = percent);
+      return chunk;
+    });
   }
 
   Future<void> _record(Lesson lesson, String itemId, String path) async {
