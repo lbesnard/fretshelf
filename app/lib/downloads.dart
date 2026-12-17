@@ -64,6 +64,63 @@ Future<void> deleteDownloadedFiles(
   }
 }
 
+/// Asks what to do with files the server converted while the app was closed.
+/// Closing the question without answering changes nothing; [asked] keeps it
+/// from coming back until the app is started again.
+Future<void> offerReadyDownloads(BuildContext context, Offline offline,
+    Downloads downloads, Set<String> asked) async {
+  for (final ready in await offline.readyDownloads()) {
+    final id = ready.lesson.id;
+    final key = '$id ${ready.quality}';
+    if (!context.mounted) return;
+    if (asked.contains(key) || downloads.status(id) != null) continue;
+    asked.add(key);
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Ready to download'),
+        content: SingleChildScrollView(
+          child: Text([
+            'The server has finished converting:',
+            '',
+            ready.lesson.title,
+            for (final item in ready.items) '• ${item.label}',
+            '',
+            'Download to this device?',
+            '',
+            'No deletes the converted copy from the server. '
+                'Your original files are not touched.',
+            if (ready.quality == null)
+              'It is also the copy used for playing, so playing this later '
+                  'would convert it again.',
+          ].join('\n')),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('No, delete')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Yes, download')),
+        ],
+      ),
+    );
+    if (yes == null) continue;
+    if (yes) {
+      // Not awaited: the next question shouldn't wait for this download.
+      downloads.start(ready.lesson,
+          quality: ready.quality, only: {for (final i in ready.items) i.id});
+    } else {
+      try {
+        await offline.declineReady(ready);
+      } catch (e) {
+        messengerKey.currentState?.showSnackBar(
+            SnackBar(content: Text('Could not delete it from the server: $e')));
+      }
+    }
+  }
+}
+
 /// Downloads in progress. They belong to the app, not to a screen, so they
 /// carry on when you leave the lesson.
 class Downloads extends ChangeNotifier {

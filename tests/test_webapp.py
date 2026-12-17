@@ -271,3 +271,19 @@ def test_lesson_files_come_with_their_size(app, config):
     (config.library / "SG" / "Artist - Tune" / "song.mp3").unlink()
     sizes = {i["kind"]: i["size"] for i in first_lesson(client, headers)["items"]}
     assert sizes == {"audio": None, "pdf": 13}
+
+
+def test_converted_copy_can_be_checked_and_deleted(app, config):
+    client, headers = login(app)
+    song = next(i for i in first_lesson(client, headers)["items"] if i["kind"] == "audio")
+    url = f"/api/items/{song['id']}/prepare"
+    assert client.get(url, headers=headers).get_json() == {"state": "needed"}
+    config.cache.mkdir(parents=True, exist_ok=True)
+    converted = config.cache / f"{song['id']}.mp4"
+    converted.write_bytes(b"converted")
+    assert client.get(url, headers=headers).get_json() == {"state": "ready"}
+    assert app.test_client().delete(url).status_code == 401
+    assert converted.exists()
+    assert client.delete(url, headers=headers).get_json() == {"state": "needed"}
+    assert not converted.exists()
+    assert (config.library / "SG" / "Artist - Tune" / "song.mp3").exists()

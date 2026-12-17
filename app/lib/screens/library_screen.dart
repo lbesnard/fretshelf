@@ -40,11 +40,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
   late final Set<String> _openFolders =
       (widget.api.prefs.getStringList('open_folders') ?? []).toSet();
 
+  late final AppLifecycleListener _lifecycle;
+  final _askedAbout = <String>{};
+  bool _asking = false;
+
   @override
   void initState() {
     super.initState();
     _downloads.addListener(_redraw);
+    _lifecycle = AppLifecycleListener(onResume: _offerReady);
     _load();
+  }
+
+  Future<void> _offerReady() async {
+    if (_asking || !_offline.supported || widget.api.offlineMode) return;
+    _asking = true;
+    try {
+      await offerReadyDownloads(context, _offline, _downloads, _askedAbout);
+    } finally {
+      _asking = false;
+    }
   }
 
   /// A dead server must not keep the app waiting for a minute.
@@ -57,6 +72,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   void dispose() {
     _downloads.removeListener(_redraw);
+    _lifecycle.dispose();
     super.dispose();
   }
 
@@ -75,6 +91,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     if (!offline) _syncBookmarks();
     if (!mounted) return;
+    if (!offline) _offerReady();
     final lessons = [
       for (final l in data ?? [])
         LessonSummary.fromJson(l as Map<String, dynamic>),

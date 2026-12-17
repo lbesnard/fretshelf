@@ -363,6 +363,20 @@ def create_app(config: Config) -> Flask:
             status = converter.request(item_id, path, item["kind"], mode)
         return jsonify(status)
 
+    @app.route("/api/items/<item_id>/prepare", methods=["GET", "DELETE"])
+    @logged_in()
+    def prepared(item_id):
+        """How a conversion is going, without starting one; or delete its result."""
+        item, _ = find_item(item_id)
+        quality = requested_quality(item)
+        key = f"{item_id}-{quality}" if quality else item_id
+        if request.method == "DELETE":
+            if not converter.discard(key):
+                abort(409, "This file is still being converted")
+            log.info("%s deleted the converted copy of '%s' (%s)",
+                     g.user["username"], item["path"], quality or "original")
+        return jsonify(converter.status(key))
+
     @app.get("/api/items/<item_id>/file")
     @logged_in()
     def item_file(item_id):
