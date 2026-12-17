@@ -15,6 +15,12 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+/// The server tried to convert a file and could not. Unlike a lost
+/// connection, waiting longer won't help.
+class ConversionFailed extends ApiException {
+  ConversionFailed(String message) : super(500, message);
+}
+
 /// The server connection and the logged-in session.
 class Api extends ChangeNotifier {
   Api(this._prefs, {http.Client? client}) : _client = client ?? http.Client() {

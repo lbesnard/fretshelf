@@ -70,3 +70,11 @@ def test_progress_is_logged(tmp_path, monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger="fretshelf"), pytest.raises(Stop):
         converter._run()
     assert "Converting 43%, about 25 min left: Ragtime.mp4" in caplog.messages
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_a_conversion_under_way_is_not_discarded(tmp_path, state):
+    converter = media.Converter(tmp_path)
+    converter._set("id", state=state)
+    assert not converter.discard("id")
+    assert converter.status("id")["state"] == state

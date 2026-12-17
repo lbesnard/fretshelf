@@ -234,6 +234,16 @@ String conversionText(Map<dynamic, dynamic> status) {
   return 'Converting… $percent, about $left left';
 }
 
+/// Files of a lesson that the server has finished converting for a download
+/// which was interrupted while it waited for them.
+class ReadyDownload {
+  ReadyDownload(this.lesson, this.quality, this.items);
+
+  final Lesson lesson;
+  final String? quality;
+  final List<LessonItem> items;
+}
+
 enum LibraryFilter { all, favourites, recent, downloaded }
 
 List<LessonSummary> filterLessons(

@@ -45,6 +45,73 @@ class Offline {
     }
   }
 
+  /// Downloads waiting for the server to convert a file. Kept on disk, so the
+  /// app can offer the file later if it is closed before the server is done.
+  static const _awaitingPrefix = 'awaiting.';
+
+  /// Those this run of the app is still waiting for itself.
+  final _waiting = <String>{};
+
+  Map<String, Map<String, dynamic>> get _awaiting => {
+        for (final key in api.prefs.getKeys())
+          if (key.startsWith(_awaitingPrefix))
+            key: jsonDecode(api.prefs.getString(key)!) as Map<String, dynamic>,
+      };
+
+  String _awaitingKey(String lessonId, String itemId) =>
+      '$_awaitingPrefix$lessonId.$itemId';
+
+  static String _query(String? quality) =>
+      quality == null ? '' : '?quality=$quality';
+
+  /// Converted files that are ready and that nothing is about to download.
+  Future<List<ReadyDownload>> readyDownloads() async {
+    final ready = <(String, String?), ReadyDownload>{};
+    for (final MapEntry(:key, value: saved) in _awaiting.entries) {
+      if (_waiting.contains(key)) continue;
+      final lesson = Lesson.fromJson(saved['lesson'] as Map<String, dynamic>);
+      final item =
+          lesson.items.where((i) => i.id == saved['item']).firstOrNull;
+      if (item == null || filePath(lesson.id, item.id) != null) {
+        await api.prefs.remove(key);
+        continue;
+      }
+      final quality = saved['quality'] as String?;
+      try {
+        final status = await api.call(
+            'GET', '/items/${item.id}/prepare${_query(quality)}') as Map;
+        if (status['state'] == 'failed') await api.prefs.remove(key);
+        if (status['state'] != 'ready') continue;
+      } catch (_) {
+        continue; // No server right now: ask another time.
+      }
+      ready
+          .putIfAbsent(
+              (lesson.id, quality), () => ReadyDownload(lesson, quality, []))
+          .items
+          .add(item);
+    }
+    return ready.values.toList();
+  }
+
+  /// Deletes the converted files from the server's cache.
+  Future<void> declineReady(ReadyDownload ready) async {
+    for (final item in ready.items) {
+      await api.call(
+          'DELETE', '/items/${item.id}/prepare${_query(ready.quality)}');
+      await api.prefs.remove(_awaitingKey(ready.lesson.id, item.id));
+    }
+  }
+
+  Future<void> _forgetAwaiting(String lessonId, [Set<String>? itemIds]) async {
+    for (final MapEntry(:key, value: saved) in _awaiting.entries) {
+      if ((saved['lesson'] as Map)['id'] == lessonId &&
+          (itemIds == null || itemIds.contains(saved['item']))) {
+        await api.prefs.remove(key);
+      }
+    }
+  }
+
   Future<void> _cancelPending(String lessonId, [Set<String>? itemIds]) async {
     final ids = [
       for (final MapEntry(key: id, value: pending) in _pending.entries)
@@ -282,9 +349,27 @@ class Offline {
     Future<void> one(LessonItem item) async {
       var extension = item.path.split('.').last.toLowerCase();
       final smaller = item.kind == 'video' ? quality : null;
-      if (item.isMedia && await _convert(item, smaller, onStatus)) {
-        extension = 'mp4';
+      final awaiting = _awaitingKey(lesson.id, item.id);
+      if (item.isMedia) {
+        _waiting.add(awaiting);
+        try {
+          final converted = await _convert(item, smaller, onStatus,
+              onWait: () => api.prefs.setString(
+                  awaiting,
+                  jsonEncode({
+                    'lesson': lesson.toJson(),
+                    'item': item.id,
+                    'quality': smaller,
+                  })));
+          if (converted) extension = 'mp4';
+        } on ConversionFailed {
+          await api.prefs.remove(awaiting);
+          rethrow;
+        } finally {
+          _waiting.remove(awaiting);
+        }
       }
+      await api.prefs.remove(awaiting);
       final suffix = smaller == null ? '' : '-$smaller';
       final target = File('${folder.path}/${item.id}$suffix.$extension');
       final id = '${lesson.id}.${item.id}$suffix';
@@ -326,22 +411,23 @@ class Offline {
   /// Waits until the server has the file ready. Returns whether what it will
   /// send is a converted copy.
   Future<bool> _convert(
-      LessonItem item, String? quality, void Function(String) onStatus) async {
+      LessonItem item, String? quality, void Function(String) onStatus,
+      {required Future<void> Function() onWait}) async {
     var state = 'needed';
     if (quality == null) {
       final info = await api.call('GET', '/items/${item.id}') as Map;
       if (info['mode'] == 'direct') return false;
       state = (info['status'] as Map)['state'] as String;
     }
-    final prepare = '/items/${item.id}/prepare'
-        '${quality == null ? '' : '?quality=$quality'}';
+    final prepare = '/items/${item.id}/prepare${_query(quality)}';
     while (state != 'ready') {
       final status = await api.call('POST', prepare) as Map;
       state = status['state'] as String;
       if (state == 'failed') {
-        throw ApiException(500, 'Could not convert ${item.title}');
+        throw ConversionFailed('Could not convert ${item.title}');
       }
       if (state != 'ready') {
+        await onWait();
         onStatus('${item.title} · ${conversionText(status)}');
         await Future<void>.delayed(const Duration(seconds: 5));
       }
@@ -360,6 +446,7 @@ class Offline {
   /// removes the lesson from the downloads altogether.
   Future<void> removeFiles(String lessonId, Set<String> itemIds) async {
     await _cancelPending(lessonId, itemIds);
+    await _forgetAwaiting(lessonId, itemIds);
     final entry = _entry(lessonId);
     if (entry == null) return;
     final files = Map<String, dynamic>.from(entry['files'] as Map? ?? const {});
@@ -377,6 +464,7 @@ class Offline {
 
   Future<void> remove(String lessonId) async {
     await _cancelPending(lessonId);
+    await _forgetAwaiting(lessonId);
     final folder = await _folder(lessonId);
     if (folder.existsSync()) await folder.delete(recursive: true);
     await api.prefs.remove('$_prefix$lessonId');

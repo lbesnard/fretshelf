@@ -11,6 +11,8 @@ import 'package:fretshelf/models.dart';
 import 'package:fretshelf/offline_io.dart';
 import 'package:fretshelf/screens/files_screen.dart';
 import 'package:fretshelf/widgets/not_downloaded.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeFetcher implements Fetcher {
@@ -190,6 +192,61 @@ void main() {
       await offline.remove('p');
       expect(fetcher.cancelled, ['p.a']);
       expect(api.prefs.containsKey('pending.p.a'), isFalse);
+    });
+  });
+
+  group('converted while the app was closed', () {
+    late Api api;
+    late Offline offline;
+    late List<String> calls;
+    var state = 'ready';
+    const key = 'awaiting.l.one';
+
+    setUp(() async {
+      calls = [];
+      state = 'ready';
+      SharedPreferences.setMockInitialValues({
+        key: jsonEncode(
+            {'lesson': lesson.toJson(), 'item': 'one', 'quality': '360'}),
+      });
+      api = Api(await SharedPreferences.getInstance(),
+          client: MockClient((request) async {
+        calls.add('${request.method} ${request.url.path}?${request.url.query}');
+        return http.Response(jsonEncode({'state': state}), 200);
+      }))
+        ..server = 'http://test';
+      offline = Offline(api, fetcher: FakeFetcher());
+    });
+
+    test('a ready file is offered, without starting a conversion', () async {
+      final ready = (await offline.readyDownloads()).single;
+      expect(ready.items.single.id, 'one');
+      expect(ready.quality, '360');
+      expect(calls, ['GET /api/items/one/prepare?quality=360']);
+    });
+
+    test('one still converting is kept for later', () async {
+      state = 'running';
+      expect(await offline.readyDownloads(), isEmpty);
+      expect(api.prefs.containsKey(key), isTrue);
+    });
+
+    test('one that failed is forgotten', () async {
+      state = 'failed';
+      expect(await offline.readyDownloads(), isEmpty);
+      expect(api.prefs.containsKey(key), isFalse);
+    });
+
+    test('nothing is lost without a connection', () async {
+      await api.setOfflineMode(true);
+      expect(await offline.readyDownloads(), isEmpty);
+      expect(api.prefs.containsKey(key), isTrue);
+    });
+
+    test('no deletes it from the server and stops asking', () async {
+      await offline.declineReady((await offline.readyDownloads()).single);
+      expect(calls.last, 'DELETE /api/items/one/prepare?quality=360');
+      expect(await offline.readyDownloads(), isEmpty);
     });
   });
 

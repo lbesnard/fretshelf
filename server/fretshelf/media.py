@@ -163,6 +163,15 @@ class Converter:
         # "ready" without the file means the cache has been emptied since.
         return {"state": "needed"} if state["state"] == "ready" else state
 
+    def discard(self, item_id: str) -> bool:
+        """Deletes a converted file. False if it is still being made."""
+        with self._lock:
+            if self._state.get(item_id, {}).get("state") in ("queued", "running"):
+                return False
+            self._state.pop(item_id, None)
+            self.target(item_id).unlink(missing_ok=True)
+        return True
+
     def request(self, item_id: str, source: Path, kind: str, mode: str) -> dict:
         with self._lock:
             current = self._state.get(item_id, {}).get("state")
