@@ -42,6 +42,28 @@ class Offline {
     return path != null && File(path).existsSync() ? path : null;
   }
 
+  /// Bytes the file takes on this device, or null if it is not downloaded.
+  int? fileSize(String lessonId, String itemId) {
+    final path = filePath(lessonId, itemId);
+    return path == null ? null : File(path).lengthSync();
+  }
+
+  /// Bytes the whole lesson takes on this device.
+  int lessonSize(String lessonId) {
+    final entry = _entry(lessonId);
+    if (entry == null) return 0;
+    final paths = [
+      ...(entry['files'] as Map? ?? const {}).values,
+      if (entry['cover'] != null) entry['cover'],
+    ];
+    var total = 0;
+    for (final path in paths) {
+      final file = File(path as String);
+      if (file.existsSync()) total += file.lengthSync();
+    }
+    return total;
+  }
+
   /// The saved cover picture, if the lesson is downloaded and had one.
   String? coverPath(String lessonId) {
     final path = _entry(lessonId)?['cover'] as String?;
@@ -62,8 +84,11 @@ class Offline {
         await folder.create(recursive: true);
         final file = File('${folder.path}/cover.jpg');
         await file.writeAsBytes(response.bodyBytes);
-        entry['cover'] = file.path;
-        await api.prefs.setString('$_prefix$lessonId', jsonEncode(entry));
+        // Read again: files may have been added or deleted while we waited.
+        final current = _entry(lessonId);
+        if (current == null) return;
+        current['cover'] = file.path;
+        await api.prefs.setString('$_prefix$lessonId', jsonEncode(current));
       }
     } catch (_) {
       // Offline, or still being rendered: next time.
@@ -175,15 +200,20 @@ class Offline {
     }
   }
 
+  /// Downloads the files of [lesson] that are not on the device yet, or only
+  /// those of them whose id is in [only]. Files already saved are kept.
+  ///
   /// [quality] ('720', '480' or '360') downloads smaller copies of the
   /// videos, converted by the server. Null keeps the originals.
   Future<void> download(Lesson lesson, void Function(String) onStatus,
-      {String? quality}) async {
+      {String? quality, Set<String>? only}) async {
     final folder = await _folder(lesson.id);
     await folder.create(recursive: true);
-    final files = <String, String>{};
     final wanted = lesson.items
-        .where((i) => (i.isMedia && i.kind != 'dvd') || i.isDocument)
+        .where((i) =>
+            i.isDownloadable &&
+            (only == null || only.contains(i.id)) &&
+            filePath(lesson.id, i.id) == null)
         .toList();
     for (var n = 0; n < wanted.length; n++) {
       final item = wanted[n];
@@ -229,13 +259,35 @@ class Offline {
         await response.stream.pipe(partial.openWrite());
         await partial.rename(target.path);
       }
-      files[item.id] = target.path;
+      // Recorded file by file, so a failure later keeps what has arrived.
+      await _record(lesson, item.id, target.path);
     }
-    await api.prefs.setString(
-      '$_prefix${lesson.id}',
-      jsonEncode({'lesson': lesson.toJson(), 'files': files}),
-    );
     await ensureCover(lesson.id);
+  }
+
+  Future<void> _record(Lesson lesson, String itemId, String path) async {
+    final entry = _entry(lesson.id) ?? <String, dynamic>{};
+    entry['lesson'] = lesson.toJson();
+    entry['files'] = {...entry['files'] as Map? ?? const {}, itemId: path};
+    await api.prefs.setString('$_prefix${lesson.id}', jsonEncode(entry));
+  }
+
+  /// Deletes some of a lesson's files from the device. Deleting the last one
+  /// removes the lesson from the downloads altogether.
+  Future<void> removeFiles(String lessonId, Set<String> itemIds) async {
+    final entry = _entry(lessonId);
+    if (entry == null) return;
+    final files = Map<String, dynamic>.from(entry['files'] as Map? ?? const {});
+    for (final id in itemIds) {
+      final path = files[id] as String?;
+      if (path != null && File(path).existsSync()) await File(path).delete();
+      files.remove(id);
+    }
+    if (!files.values.any((path) => File(path as String).existsSync())) {
+      return remove(lessonId);
+    }
+    entry['files'] = files;
+    await api.prefs.setString('$_prefix$lessonId', jsonEncode(entry));
   }
 
   Future<void> remove(String lessonId) async {

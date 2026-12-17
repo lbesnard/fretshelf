@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../api.dart';
 import '../downloads.dart';
 import '../favourite_pages.dart';
+import '../file_tree.dart';
 import '../models.dart';
 import '../bookmark_sync.dart';
 import '../offline.dart';
@@ -169,12 +170,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _openLesson(String id, {String? itemId, int? page}) async {
     Lesson? lesson = _offline.lesson(id);
+    var fromDevice = lesson != null;
     // Known to be offline and downloaded: don't wait for the server at all.
     if (lesson == null || !(_isOffline || widget.api.offlineMode)) {
       try {
         lesson = Lesson.fromJson(
             await widget.api.call('GET', '/lessons/$id', null, _quick)
                 as Map<String, dynamic>);
+        fromDevice = false;
       } catch (_) {
         // Fall back to the downloaded copy.
       }
@@ -192,6 +195,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           offline: _offline,
           downloads: _downloads,
           lesson: lesson!,
+          serverUnreachable: fromDevice,
           startItemId: itemId,
           startPage: page),
     ));
@@ -300,9 +304,41 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Future<void> _removeDownload(LessonSummary lesson) async {
-    if (!await confirmRemoveDownload(context, lesson.title)) return;
-    await _offline.remove(lesson.id);
+  /// The bin: the whole lesson, or only some of its files.
+  Future<void> _removeDownload(LessonSummary summary) async {
+    if (_downloads.status(summary.id) != null) {
+      _message('Wait for the download to finish first');
+      return;
+    }
+    final lesson = _offline.lesson(summary.id);
+    if (lesson == null) return;
+    final whole = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Delete the whole lesson'),
+              subtitle: Text(formatBytes(_offline.lessonSize(summary.id))),
+              onTap: () => Navigator.pop(sheet, true),
+            ),
+            ListTile(
+              leading: const Icon(Icons.checklist),
+              title: const Text('Choose files or folders to delete'),
+              onTap: () => Navigator.pop(sheet, false),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (whole == null || !mounted) return;
+    if (whole) {
+      await deleteLessonDownload(context, _offline, summary.id, summary.title);
+    } else {
+      await deleteDownloadedFiles(context, _offline, lesson);
+    }
     _redraw();
   }
 
@@ -331,6 +367,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ].join(' · '),
                     style: text.bodyMedium,
                   ),
+                  if (_offline.lessonIds.contains(lesson.id))
+                    Text(
+                        '${formatBytes(_offline.lessonSize(lesson.id))} on this device',
+                        style: text.bodySmall),
                   if (_downloads.status(lesson.id) case final status?)
                     Text(status,
                         style: text.bodySmall?.copyWith(
@@ -340,7 +380,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ),
             if (_filter == LibraryFilter.downloaded)
               IconButton(
-                tooltip: 'Remove download',
+                tooltip: 'Delete download',
                 icon: const Icon(Icons.delete_outline),
                 onPressed: () => _removeDownload(lesson),
               ),

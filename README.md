@@ -34,7 +34,8 @@ docker compose exec fretshelf fretshelf user alice
 Install the APK from the Releases page, enter your server address and log in.
 A domain such as `guitar.example.com` uses https; an IP such as
 `192.168.1.10:8085` uses plain http. The web app needs no address. Tap the download icon on a lesson to keep
-it offline.
+it offline: all of it, or only the files and folders you pick (the PDF without
+the videos, say). Tap it again later to fetch what is missing or to free space.
 
 ## Behind Traefik
 

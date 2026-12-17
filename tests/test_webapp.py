@@ -262,3 +262,12 @@ def test_link_rejects_bad_input(app):
     assert client.put(url, json={"document_id": ids["pdf"], "page": 0}, headers=headers).status_code == 400
     assert client.put(url, json={"document_id": ids["audio"], "page": 1}, headers=headers).status_code == 404
     assert app.test_client().put(url, json={}).status_code == 401
+
+
+def test_lesson_files_come_with_their_size(app, config):
+    client, headers = login(app)
+    sizes = {i["kind"]: i["size"] for i in first_lesson(client, headers)["items"]}
+    assert sizes == {"audio": 10, "pdf": 13}
+    (config.library / "SG" / "Artist - Tune" / "song.mp3").unlink()
+    sizes = {i["kind"]: i["size"] for i in first_lesson(client, headers)["items"]}
+    assert sizes == {"audio": None, "pdf": 13}

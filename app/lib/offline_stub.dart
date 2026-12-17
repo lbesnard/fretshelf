@@ -11,6 +11,8 @@ class Offline {
   Set<String> get lessonIds => const {};
   Lesson? lesson(String id) => null;
   String? filePath(String lessonId, String itemId) => null;
+  int? fileSize(String lessonId, String itemId) => null;
+  int lessonSize(String lessonId) => 0;
   String? coverPath(String lessonId) => null;
   Future<void> ensureCover(String lessonId) async {}
 
@@ -21,9 +23,10 @@ class Offline {
       throw UnsupportedError('No local files on the web');
 
   Future<void> download(Lesson lesson, void Function(String) onStatus,
-          {String? quality}) async =>
+          {String? quality, Set<String>? only}) async =>
       throw UnsupportedError('Offline use needs the Android app');
 
+  Future<void> removeFiles(String lessonId, Set<String> itemIds) async {}
   Future<void> remove(String lessonId) async {}
 
   ImageProvider fileImage(String path) =>
