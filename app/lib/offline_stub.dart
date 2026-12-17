@@ -15,6 +15,7 @@ class Offline {
   int lessonSize(String lessonId) => 0;
   String? coverPath(String lessonId) => null;
   Future<void> ensureCover(String lessonId) async {}
+  Future<void> recover() async {}
 
   String get storage => 'internal';
   Future<Object?> externalRoot() async => null;

@@ -61,6 +61,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _load() async {
+    // Downloads that finished while the app was closed.
+    await _offline.recover();
     List<dynamic>? data;
     var offline = false;
     try {

@@ -5,12 +5,34 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fretshelf/api.dart';
+import 'package:fretshelf/fetcher.dart';
 import 'package:fretshelf/file_tree.dart';
 import 'package:fretshelf/models.dart';
-import 'package:fretshelf/offline.dart';
+import 'package:fretshelf/offline_io.dart';
 import 'package:fretshelf/screens/files_screen.dart';
 import 'package:fretshelf/widgets/not_downloaded.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class FakeFetcher implements Fetcher {
+  final fetched = <String>[];
+  final cancelled = <String>[];
+  final active = <String>{};
+  String? failing;
+
+  @override
+  Future<void> fetch(String id, Uri uri, File target,
+      {required String title, required void Function(int) onPercent}) async {
+    fetched.add(id);
+    if (id == failing) throw ApiException(500, 'nope');
+    target.writeAsBytesSync([1, 2, 3]);
+  }
+
+  @override
+  Future<bool> isActive(String id) async => active.contains(id);
+
+  @override
+  Future<void> cancel(List<String> ids) async => cancelled.addAll(ids);
+}
 
 LessonItem item(String id, String kind, String section, {int? size}) =>
     LessonItem(
@@ -53,6 +75,7 @@ void main() {
     late Directory dir;
     late Offline offline;
     late Api api;
+    late FakeFetcher fetcher;
 
     File file(String name, int bytes) =>
         File('${dir.path}/$name')..writeAsBytesSync(List.filled(bytes, 0));
@@ -74,7 +97,8 @@ void main() {
         }),
       });
       api = Api(await SharedPreferences.getInstance());
-      offline = Offline(api);
+      fetcher = FakeFetcher();
+      offline = Offline(api, fetcher: fetcher);
     });
 
     tearDown(() => dir.deleteSync(recursive: true));
@@ -102,6 +126,70 @@ void main() {
       await api.setOfflineMode(true);
       await offline.download(lesson, (s) => fail(s), only: {'tab', 'one'});
       expect(offline.lessonSize('l'), 320);
+    });
+  });
+
+  group('background downloads', () {
+    late Directory dir;
+    late Api api;
+    late FakeFetcher fetcher;
+    late Offline offline;
+    final pdfs = Lesson(id: 'p', title: 'Tabs', artist: '', favourite: false, items: [
+      item('a', 'pdf', ''),
+      item('b', 'pdf', ''),
+    ]);
+
+    setUp(() async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      dir = Directory.systemTemp.createTempSync('fretshelf');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              const MethodChannel('plugins.flutter.io/path_provider'),
+              (_) async => dir.path);
+      SharedPreferences.setMockInitialValues({});
+      api = Api(await SharedPreferences.getInstance());
+      // Keeps the cover lookup off the network.
+      await api.setOfflineMode(true);
+      fetcher = FakeFetcher();
+      offline = Offline(api, fetcher: fetcher);
+    });
+
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    Future<void> pending(String path) => api.prefs.setString(
+        'pending.p.a',
+        jsonEncode({'lesson': pdfs.toJson(), 'item': 'a', 'path': path}));
+
+    test('one failure keeps the files that arrived', () async {
+      fetcher.failing = 'p.a';
+      await expectLater(
+          offline.download(pdfs, (_) {}), throwsA(isA<ApiException>()));
+      expect(fetcher.fetched, ['p.a', 'p.b']);
+      expect(offline.filePath('p', 'a'), isNull);
+      expect(offline.filePath('p', 'b'), isNotNull);
+      expect(api.prefs.getKeys().where((k) => k.startsWith('pending.')), isEmpty);
+    });
+
+    test('a file that finished while the app was closed is picked up', () async {
+      final file = File('${dir.path}/a.pdf')..writeAsBytesSync([1]);
+      await pending(file.path);
+      await offline.recover();
+      expect(offline.filePath('p', 'a'), file.path);
+      expect(api.prefs.containsKey('pending.p.a'), isFalse);
+    });
+
+    test('a file still downloading is left alone', () async {
+      await pending('${dir.path}/a.pdf');
+      fetcher.active.add('p.a');
+      await offline.recover();
+      expect(api.prefs.containsKey('pending.p.a'), isTrue);
+    });
+
+    test('deleting the lesson cancels its downloads', () async {
+      await pending('${dir.path}/a.pdf');
+      await offline.remove('p');
+      expect(fetcher.cancelled, ['p.a']);
+      expect(api.prefs.containsKey('pending.p.a'), isFalse);
     });
   });
 
