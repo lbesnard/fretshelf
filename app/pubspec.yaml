@@ -1,7 +1,7 @@
 name: fretshelf
 description: Client for the FretShelf guitar lesson server.
 publish_to: none
-version: 1.0.1+10001
+version: 1.1.0+10100
 
 environment:
   sdk: ">=3.5.0 <4.0.0"
