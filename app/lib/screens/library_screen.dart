@@ -505,7 +505,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
               if (choice == 'scan') await _rescan();
               if (choice == 'settings' && context.mounted) {
                 await Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => SettingsScreen(offline: _offline)));
+                    builder: (_) => SettingsScreen(offline: _offline, api: widget.api)));
                 _redraw();
               }
               if (choice == 'folders' && context.mounted) {

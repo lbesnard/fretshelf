@@ -48,6 +48,7 @@ def serve(config: Config, host: str, port: int) -> None:
     check_writable(config.data)
     check_writable(config.cache)
     app = create_app(config)
+    app.extensions["fretshelf_converter"].start_cleaning(config.cache_days)
     db = app.extensions["fretshelf_db"]
     admin = os.environ.get("FRETSHELF_ADMIN_USER")
     password = os.environ.get("FRETSHELF_ADMIN_PASSWORD")

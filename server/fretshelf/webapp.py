@@ -36,6 +36,7 @@ def create_app(config: Config) -> Flask:
     failures: dict[str, list[float]] = {}
     probes: dict[tuple, dict] = {}
     app.extensions["fretshelf_db"] = db
+    app.extensions["fretshelf_converter"] = converter
 
     def body() -> dict:
         data = request.get_json(silent=True)
@@ -376,6 +377,16 @@ def create_app(config: Config) -> Flask:
             log.info("%s deleted the converted copy of '%s' (%s)",
                      g.user["username"], item["path"], quality or "original")
         return jsonify(converter.status(key))
+
+    @app.route("/api/cache", methods=["GET", "DELETE"])
+    @logged_in(admin=True)
+    def cache():
+        """What converted videos take on disk; or delete them all."""
+        if request.method == "DELETE":
+            removed, freed = converter.clean()
+            log.info("%s cleared the cache: %d files, %.0f MB", g.user["username"], removed, freed / 1e6)
+        files, size = converter.usage()
+        return jsonify(files=files, size=size, days=config.cache_days)
 
     @app.get("/api/items/<item_id>/file")
     @logged_in()
