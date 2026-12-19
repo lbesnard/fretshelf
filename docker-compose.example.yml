@@ -21,6 +21,9 @@ services:
       # Creates the first admin account. Ignored once any account exists.
       FRETSHELF_ADMIN_USER: "admin"
       FRETSHELF_ADMIN_PASSWORD: "change-me-please"
+      # Converted videos nobody has used for this many days are deleted
+      # (checked every few hours). 0 keeps them until you clear the cache.
+      # FRETSHELF_CACHE_DAYS: "30"
       # Uncomment when behind Traefik (or another reverse proxy).
       # FRETSHELF_BEHIND_PROXY: "1"
     # Traefik example. Adjust the host, entrypoint, resolver and network, then

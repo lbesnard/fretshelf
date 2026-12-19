@@ -287,3 +287,20 @@ def test_converted_copy_can_be_checked_and_deleted(app, config):
     assert client.delete(url, headers=headers).get_json() == {"state": "needed"}
     assert not converted.exists()
     assert (config.library / "SG" / "Artist - Tune" / "song.mp3").exists()
+
+
+def test_admin_can_see_and_clear_the_cache(app, config):
+    client, headers = login(app)
+    config.cache.mkdir(parents=True, exist_ok=True)
+    (config.cache / "a.mp4").write_bytes(b"x" * 100)
+    (config.cache / "b-360.mp4").write_bytes(b"x" * 50)
+    (config.cache / "covers").mkdir()
+    (config.cache / "covers" / "c.jpg").write_bytes(b"cover")
+    assert client.get("/api/cache", headers=headers).get_json() == {"files": 2, "size": 150, "days": 30}
+    kid, kid_headers = login(app, "kid")
+    assert kid.get("/api/cache", headers=kid_headers).status_code == 403
+    assert kid.delete("/api/cache", headers=kid_headers).status_code == 403
+    assert (config.cache / "a.mp4").exists()
+    assert client.delete("/api/cache", headers=headers).get_json() == {"files": 0, "size": 0, "days": 30}
+    assert not list(config.cache.glob("*.mp4"))
+    assert (config.cache / "covers" / "c.jpg").exists()

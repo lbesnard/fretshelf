@@ -42,6 +42,13 @@ the videos, say). Tap it again later to fetch what is missing or to free space.
 Set `FRETSHELF_BEHIND_PROXY=1` and use the labels in
 `docker-compose.example.yml`.
 
+## Cache
+
+Converted videos are kept in the cache folder so each is made only once.
+Ones not used for 30 days are deleted automatically (change it with
+`FRETSHELF_CACHE_DAYS`; `0` turns it off). An admin can also see its size and
+empty it from the app's Settings. Either way they are made again when needed.
+
 ## Logs
 
 `docker logs -f fretshelf` shows requests, scans, conversions, cover progress

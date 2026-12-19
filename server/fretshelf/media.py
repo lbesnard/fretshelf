@@ -5,6 +5,7 @@ The library is read-only, so converted files go to the cache folder.
 
 import json
 import logging
+import os
 import queue
 import subprocess
 import tempfile
@@ -156,7 +157,13 @@ class Converter:
         return self.cache / f"{item_id}.mp4"
 
     def status(self, item_id: str) -> dict:
-        if self.target(item_id).exists():
+        target = self.target(item_id)
+        if target.exists():
+            # Using a file keeps it from being cleaned up as old.
+            try:
+                os.utime(target)
+            except OSError:
+                pass
             return {"state": "ready"}
         with self._lock:
             state = dict(self._state.get(item_id, {"state": "needed"}))
@@ -171,6 +178,56 @@ class Converter:
             self._state.pop(item_id, None)
             self.target(item_id).unlink(missing_ok=True)
         return True
+
+    def usage(self) -> tuple[int, int]:
+        """(files, bytes) of finished conversions."""
+        sizes = []
+        for path in self.cache.glob("*.mp4"):
+            try:
+                sizes.append(path.stat().st_size)
+            except OSError:
+                pass  # removed while we looked
+        return len(sizes), sum(sizes)
+
+    def clean(self, older_than: float | None = None) -> tuple[int, int]:
+        """Deletes converted files, only those unused for `older_than` seconds
+        if given. Returns (files, bytes) removed. Whatever is being converted
+        is left alone."""
+        removed = freed = 0
+        with self._lock:
+            busy = [k for k, v in self._state.items() if v.get("state") in ("queued", "running")]
+            now = time.time()
+            # A half-made file belongs to the running job; without one it is leftover.
+            leftovers = [] if busy else list(self.cache.glob("*.part"))
+            for path in [*self.cache.glob("*.mp4"), *leftovers]:
+                try:
+                    info = path.stat()
+                    if older_than is not None and now - info.st_mtime < older_than:
+                        continue
+                    path.unlink()
+                except OSError:
+                    continue
+                removed += 1
+                freed += info.st_size
+                self._state.pop(path.stem, None)
+        return removed, freed
+
+    def start_cleaning(self, days: float, every: float = 6 * 3600) -> None:
+        """Every few hours, deletes converted files nobody used for `days`."""
+        if days <= 0:
+            return
+
+        def loop():
+            while True:
+                try:
+                    removed, freed = self.clean(older_than=days * 86400)
+                    if removed:
+                        log.info("Cache cleanup: removed %d converted files (%.0f MB) unused for %g days",
+                                 removed, freed / 1e6, days)
+                except Exception as error:  # never let the cleaner die
+                    log.error("Cache cleanup failed: %s", error)
+                time.sleep(every)
+        threading.Thread(target=loop, daemon=True).start()
 
     def request(self, item_id: str, source: Path, kind: str, mode: str) -> dict:
         with self._lock:

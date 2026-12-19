@@ -78,3 +78,34 @@ def test_a_conversion_under_way_is_not_discarded(tmp_path, state):
     converter._set("id", state=state)
     assert not converter.discard("id")
     assert converter.status("id")["state"] == state
+
+
+def test_old_converted_files_are_cleaned_but_used_ones_stay(tmp_path):
+    import os
+    import time
+
+    from fretshelf.media import Converter
+
+    converter = Converter(tmp_path)
+    old, used = tmp_path / "old.mp4", tmp_path / "used.mp4"
+    for path in (old, used):
+        path.write_bytes(b"x" * 10)
+    month_ago = time.time() - 40 * 86400
+    os.utime(old, (month_ago, month_ago))
+    os.utime(used, (month_ago, month_ago))
+    assert converter.status("used") == {"state": "ready"}  # playing it counts as use
+    assert converter.clean(older_than=30 * 86400) == (1, 10)
+    assert not old.exists() and used.exists()
+    assert converter.usage() == (1, 10)
+
+
+def test_clean_keeps_the_file_being_made_and_removes_leftovers(tmp_path):
+    from fretshelf.media import Converter
+
+    converter = Converter(tmp_path)
+    (tmp_path / "left.part").write_bytes(b"x")
+    assert converter.clean() == (1, 1)
+    (tmp_path / "busy.part").write_bytes(b"x")
+    converter._state["busy"] = {"state": "running"}
+    assert converter.clean() == (0, 0)
+    assert (tmp_path / "busy.part").exists()
