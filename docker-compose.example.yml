@@ -24,6 +24,9 @@ services:
       # Converted videos nobody has used for this many days are deleted
       # (checked every few hours). 0 keeps them until you clear the cache.
       # FRETSHELF_CACHE_DAYS: "30"
+      # The library is re-read this often, in hours, so new files appear on
+      # their own. 0 turns it off; the Rescan button in Settings always works.
+      # FRETSHELF_SCAN_HOURS: "24"
       # Uncomment when behind Traefik (or another reverse proxy).
       # FRETSHELF_BEHIND_PROXY: "1"
     # Traefik example. Adjust the host, entrypoint, resolver and network, then

@@ -469,6 +469,20 @@ def create_app(config: Config) -> Flask:
         warm_covers_in_background()
         return found
 
+    def scan_every(hours: float) -> None:
+        """Re-reads the library on a timer, so new files appear without anyone asking."""
+        def loop():
+            while True:
+                time.sleep(hours * 3600)
+                try:
+                    do_rescan()
+                except (HTTPException, LibraryUnavailable, OSError) as error:
+                    log.warning("Scheduled scan skipped: %s", error)
+
+        threading.Thread(target=loop, daemon=True, name="scheduled-scan").start()
+
+    app.extensions["fretshelf_scan_every"] = scan_every
+
     @app.post("/api/scan")
     @logged_in(admin=True)
     def scan():

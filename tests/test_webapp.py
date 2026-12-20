@@ -304,3 +304,32 @@ def test_admin_can_see_and_clear_the_cache(app, config):
     assert client.delete("/api/cache", headers=headers).get_json() == {"files": 0, "size": 0, "days": 30}
     assert not list(config.cache.glob("*.mp4"))
     assert (config.cache / "covers" / "c.jpg").exists()
+
+
+def test_scheduled_scan_picks_up_new_files(app, config, monkeypatch):
+    import threading
+    import time as real_time
+    from fretshelf import webapp
+
+    pause = real_time.sleep
+    waits = []
+
+    def fake_sleep(seconds):
+        # Only the scan thread is sped up; the rest of the process sleeps for real.
+        if threading.current_thread().name != "scheduled-scan":
+            return pause(seconds)
+        waits.append(seconds)
+        if len(waits) > 1:
+            threading.Event().wait()  # park the loop after its first scan
+
+    monkeypatch.setattr(webapp.time, "sleep", fake_sleep)
+    (config.library / "SG" / "New - Lesson").mkdir()
+    (config.library / "SG" / "New - Lesson" / "tab.pdf").write_bytes(b"%PDF-1.4 test")
+    app.extensions["fretshelf_scan_every"](2)
+    db = app.extensions["fretshelf_db"]
+    for _ in range(100):
+        if db.one("SELECT 1 FROM lessons WHERE title = 'Lesson'"):
+            break
+        pause(0.05)
+    assert db.one("SELECT 1 FROM lessons WHERE title = 'Lesson'")
+    assert waits[0] == 2 * 3600

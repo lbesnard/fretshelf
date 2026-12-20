@@ -66,6 +66,8 @@ def serve(config: Config, host: str, port: int) -> None:
     log.info("%d lessons. Listening on port %d",
              db.one("SELECT count(*) AS n FROM lessons")["n"], port)
     app.extensions["fretshelf_warm_covers"]()
+    if config.scan_hours > 0:
+        app.extensions["fretshelf_scan_every"](config.scan_hours)
     # Browsers open many connections at once for covers; the default is 100.
     run(app, host=host, port=port, threads=16, connection_limit=1000)
 
