@@ -2,19 +2,28 @@ import 'dart:math';
 
 /// A tune read from pages of a PDF: pages `from` to `to`.
 class ScoreEntry {
-  ScoreEntry(this.from, this.to, this.state, [this.error]);
+  ScoreEntry(this.from, this.to, this.state,
+      [this.error, this.tab = false, this.tabFound = 0, this.tabNotes = 0]);
 
   factory ScoreEntry.fromJson(Map<String, dynamic> json) => ScoreEntry(
       json['from'] as int,
       json['to'] as int,
       json['state'] as String,
-      json['error'] as String?);
+      json['error'] as String?,
+      json['tab'] as bool? ?? false,
+      json['tab_found'] as int? ?? 0,
+      json['tab_notes'] as int? ?? 0);
 
   final int from, to;
 
   /// ready, queued, running or failed.
   final String state;
   final String? error;
+
+  /// The PDF's guitar tab was found and lined up with the notes: [tabFound] of
+  /// [tabNotes] notes have a number printed in the PDF; the rest are guessed.
+  final bool tab;
+  final int tabFound, tabNotes;
 
   bool get ready => state == 'ready';
   bool get busy => state == 'queued' || state == 'running';

@@ -20,6 +20,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from . import tabs
+
 log = logging.getLogger("fretshelf")
 
 # General MIDI programs people can pick. Guitars sound an octave below what is
@@ -79,23 +81,20 @@ def parse_pages(first, last, total: int) -> tuple[int, int]:
 
 
 # ── reading the picture ─────────────────────────────────────────────────────
-def page_images(source: Path, kind: str, first: int, last: int, folder: Path) -> list[Path]:
-    """The pages as pictures, big enough for homr to read the small print."""
+def page_image(source: Path, kind: str, number: int, folder: Path) -> tuple[Path, float]:
+    """One page as a picture, big enough for homr to read the small print, and
+    how many picture pixels there are to a point of the PDF."""
     if kind == "image":
-        return [source]
+        return source, 1.0
     import pypdfium2 as pdfium
 
     document = pdfium.PdfDocument(str(source))
     try:
-        images = []
-        for number in range(first, last + 1):
-            page = document[number - 1]
-            width = page.get_size()[0]
-            bitmap = page.render(scale=max(1.0, 2480 / width))  # about 300 dpi on A4
-            path = folder / f"page{number:03d}.png"
-            bitmap.to_pil().convert("RGB").save(path)
-            images.append(path)
-        return images
+        page = document[number - 1]
+        scale = max(1.0, 2480 / page.get_size()[0])  # about 300 dpi on A4
+        path = folder / f"page{number:03d}.png"
+        page.render(scale=scale).to_pil().convert("RGB").save(path)
+        return path, scale
     finally:
         document.close()
 
@@ -108,21 +107,57 @@ def run_homr(images: list[Path], folder: Path) -> Path:
     written = sorted(folder.glob("*.musicxml"), key=lambda p: p.stat().st_mtime)
     if done.returncode != 0 or not written:
         raise RuntimeError((done.stderr or done.stdout).strip()[-400:] or "homr found no music")
-    keep_first_part(written[-1])
     return written[-1]
 
 
-def keep_first_part(path: Path) -> None:
+def transcribe(source: Path, kind: str, first: int, last: int, folder: Path) -> tuple[ET.ElementTree, dict]:
+    """The pages as one score; plus how much of the guitar tab was found."""
+    roots = []
+    found = {"confirmed": 0, "corrected": 0, "guessed": 0, "none": 0}
+    document = None
+    if kind == "pdf":
+        import pypdfium2 as pdfium
+        document = pdfium.PdfDocument(str(source))
+    try:
+        for number in range(first, last + 1):
+            work = folder / f"p{number}"
+            work.mkdir()
+            image, scale = page_image(source, kind, number, work)
+            written = run_homr([image], work)
+            text = written.read_text(encoding="utf-8")
+            root = ET.fromstring(text)
+            if document is not None:
+                try:
+                    stats = tabs.attach(root, text, document[number - 1], scale)
+                    found = {k: found[k] + stats[k] for k in found}
+                except Exception as error:  # the tab is a bonus: keep the notation
+                    log.warning("Could not read the tab on page %d: %s", number, error)
+            drop_extra_parts(root)
+            roots.append(root)
+    finally:
+        if document is not None:
+            document.close()
+    merged = tabs.merge_pages(roots)
+    found["tab"] = False
+    if found["confirmed"] + found["corrected"] and tabs.add_tab_staff(merged):
+        found["tab"] = True
+    return ET.ElementTree(merged), found
+
+
+def drop_extra_parts(root) -> None:
     """homr reads a guitar TAB staff as a second, nonsense staff of whole notes.
     The notation is always the first part, so the rest is dropped."""
-    tree = ET.parse(path)
-    root = tree.getroot()
     for part in root.findall("part")[1:]:
         root.remove(part)
     listing = root.find("part-list")
     if listing is not None:
         for entry in listing.findall("score-part")[1:]:
             listing.remove(entry)
+
+
+def keep_first_part(path: Path) -> None:
+    tree = ET.parse(path)
+    drop_extra_parts(tree.getroot())
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
 
@@ -218,7 +253,15 @@ def build_layout(musicxml: Path, folder: Path) -> dict:
     (folder / "layout.json").write_text(json.dumps(result))
     midi = folder / "score.mid"
     import base64
-    midi.write_bytes(base64.b64decode(toolkit.renderToMIDI()))
+    sound = toolkit
+    text = musicxml.read_text(encoding="utf-8")
+    if "<sign>TAB</sign>" in text:
+        # The tab repeats the notes: leave it out of the sound, or they play twice.
+        root = ET.fromstring(text)
+        tabs.drop_tab_staff(root)
+        sound = verovio.toolkit()
+        sound.loadData(ET.tostring(root, encoding="unicode"))
+    midi.write_bytes(base64.b64decode(sound.renderToMIDI()))
     return result
 
 
@@ -287,7 +330,7 @@ class Scores:
         """Every range of this item that is made or being made."""
         found: dict[str, dict] = {}
         for path in self.root.glob(f"{item_id}-*/score.musicxml"):
-            found[path.parent.name] = {"state": "ready"}
+            found[path.parent.name] = {"state": "ready", **self._meta(path.parent)}
         with self._lock:
             for key, state in self._state.items():
                 if key.startswith(f"{item_id}-") and state["state"] != "ready":
@@ -298,6 +341,16 @@ class Scores:
             if first.isdigit() and last.isdigit():
                 result.append({"from": int(first), "to": int(last), **state})
         return sorted(result, key=lambda s: (s["from"], s["to"]))
+
+    @staticmethod
+    def _meta(folder: Path) -> dict:
+        try:
+            found = json.loads((folder / "meta.json").read_text())
+        except (OSError, ValueError):
+            return {}
+        notes = found.get("confirmed", 0) + found.get("corrected", 0) + found.get("guessed", 0)
+        return {"tab": bool(found.get("tab")), "tab_notes": notes,
+                "tab_found": found.get("confirmed", 0) + found.get("corrected", 0)}
 
     def request(self, key: str, source: Path, kind: str, first: int, last: int) -> dict:
         with self._lock:
@@ -383,13 +436,12 @@ class Scores:
             log.info("Reading the music on pages %d-%d: %s", first, last, source)
             try:
                 with tempfile.TemporaryDirectory() as scratch:
-                    scratch = Path(scratch)
-                    images = page_images(source, kind, first, last, scratch)
-                    written = run_homr(images, scratch)
+                    tree, found = transcribe(source, kind, first, last, Path(scratch))
                     folder = self.folder(key)
                     folder.mkdir(parents=True, exist_ok=True)
                     partial = folder / "score.part"
-                    shutil.copyfile(written, partial)
+                    tree.write(partial, encoding="utf-8", xml_declaration=True)
+                    (folder / "meta.json").write_text(json.dumps(found))
                     partial.replace(self.musicxml(key))
                 self._set(key, state="ready")
                 log.info("Read the music in %.0f s: %s", time.monotonic() - started, source)

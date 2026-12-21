@@ -54,6 +54,7 @@ class FakePlayer implements ScorePlayer {
 }
 
 void main() {
+  tabTests();
   final layout = ScoreLayout.fromJson(layoutJson);
 
   test('the cue is the last note that has started', () {
@@ -160,5 +161,22 @@ void main() {
       await open(tester);
       expect(find.text('nope'), findsOneWidget);
     });
+  });
+}
+
+void tabTests() {
+  test('says how much of the tab came from the PDF', () {
+    final entry = ScoreEntry.fromJson({
+      'from': 2,
+      'to': 3,
+      'state': 'ready',
+      'tab': true,
+      'tab_found': 226,
+      'tab_notes': 245,
+    });
+    expect(entry.tab, isTrue);
+    expect([entry.tabFound, entry.tabNotes], [226, 245]);
+    expect(ScoreEntry.fromJson({'from': 1, 'to': 1, 'state': 'ready'}).tab,
+        isFalse);
   });
 }

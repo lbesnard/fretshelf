@@ -97,10 +97,9 @@ def reading(config, monkeypatch):
     def fake_homr(images, folder):
         out = folder / "out.musicxml"
         out.write_text(MUSICXML)
-        score.keep_first_part(out)
         return out
     monkeypatch.setattr(score, "run_homr", fake_homr)
-    monkeypatch.setattr(score, "page_images", lambda *a, **k: [])
+    monkeypatch.setattr(score, "page_image", lambda source, kind, number, folder: (source, 1.0))
 
 
 @pytest.fixture
@@ -146,7 +145,8 @@ def test_a_pdf_can_be_read_downloaded_and_forgotten(app, config):
     assert client.post(url, json={"from": 2, "to": 9}, headers=headers).status_code == 400
     assert client.post(url, json={"from": 2, "to": 3}).status_code == 401
     assert client.post(url, json={"from": 2, "to": 3}, headers=headers).status_code == 200
-    assert wait_for(client, headers, url) == [{"from": 2, "to": 3, "state": "ready"}]
+    assert wait_for(client, headers, url) == [
+        {"from": 2, "to": 3, "state": "ready", "tab": False, "tab_found": 0, "tab_notes": 0}]
     xml = client.get(f"{url}/musicxml?from=2&to=3&download=1", headers=headers)
     assert xml.status_code == 200 and b'id="P1"' in xml.data and b'id="P2"' not in xml.data
     assert "tab p2-3.musicxml" in xml.headers["Content-Disposition"]

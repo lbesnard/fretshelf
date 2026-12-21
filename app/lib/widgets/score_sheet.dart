@@ -125,8 +125,8 @@ class _ScoreSheetState extends State<_ScoreSheet> {
             title: Text('Sheet music'),
             subtitle: Text('The server reads the notes from the page, so you '
                 'can play it back and follow along. It is a good guess, not '
-                'perfect: check it against the page. Guitar tab is not read; '
-                'the notes above it are.'),
+                'perfect: check it against the page. If the PDF has its tab '
+                'as text, the tab is read too.'),
           ),
           if (_error != null)
             ListTile(
@@ -171,7 +171,10 @@ class _ScoreSheetState extends State<_ScoreSheet> {
               color: e.state == 'failed' ? Colors.red : Colors.green),
       title: Text(e.pages),
       subtitle: Text(switch (e.state) {
-        'ready' => 'Ready to play',
+        'ready' => e.tab
+            ? 'Ready to play. Tab: ${e.tabFound} of ${e.tabNotes} notes '
+                'from the PDF, the rest guessed'
+            : 'Ready to play',
         'failed' => 'Could not read it: ${e.error ?? 'unknown error'}',
         'queued' => 'Waiting for its turn…',
         _ => 'Reading… about a minute a page',
