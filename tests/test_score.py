@@ -5,7 +5,20 @@ import pytest
 
 from fretshelf import score
 from fretshelf.config import Config
-from tests.test_webapp import PASSWORD, first_lesson, login
+
+PASSWORD = "correct horse"
+
+
+def login(app, name="admin"):
+    response = app.test_client().post("/api/login", json={"username": name, "password": PASSWORD})
+    assert response.status_code == 200
+    client = app.test_client()
+    return client, {"Authorization": f"Bearer {response.get_json()['token']}"}
+
+
+def first_lesson(client, headers):
+    lesson_id = client.get("/api/lessons", headers=headers).get_json()[0]["id"]
+    return client.get(f"/api/lessons/{lesson_id}", headers=headers).get_json()
 
 MUSICXML = """<?xml version="1.0"?>
 <score-partwise version="4.0"><part-list>
