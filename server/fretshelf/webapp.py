@@ -11,7 +11,7 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import __version__, auth, covers, media
+from . import __version__, auth, covers, media, score
 from .config import Config
 from .db import Database
 from .library import LibraryUnavailable, rescan
@@ -32,11 +32,16 @@ def create_app(config: Config) -> Flask:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     db = Database(config.data / "fretshelf.db")
     converter = media.Converter(config.cache)
+    scores = score.Scores(config.cache)
     scan_lock = threading.Lock()
     failures: dict[str, list[float]] = {}
     probes: dict[tuple, dict] = {}
     app.extensions["fretshelf_db"] = db
     app.extensions["fretshelf_converter"] = converter
+    app.extensions["fretshelf_scores"] = scores
+    missing_for_scores = score.missing_tools()
+    if missing_for_scores:
+        log.info("Reading sheet music is off: not installed: %s", ", ".join(missing_for_scores))
 
     def body() -> dict:
         data = request.get_json(silent=True)
@@ -384,9 +389,109 @@ def create_app(config: Config) -> Flask:
         """What converted videos take on disk; or delete them all."""
         if request.method == "DELETE":
             removed, freed = converter.clean()
+            more, more_freed = scores.clean()
+            removed, freed = removed + more, freed + more_freed
             log.info("%s cleared the cache: %d files, %.0f MB", g.user["username"], removed, freed / 1e6)
         files, size = converter.usage()
+        more, more_size = scores.usage()
+        files, size = files + more, size + more_size
         return jsonify(files=files, size=size, days=config.cache_days)
+
+    # ── sheet music → MusicXML, pictures and sound ─────────────────────────
+    def score_item(item_id) -> tuple[dict, Path, int]:
+        if missing_for_scores:
+            abort(501, "Reading sheet music is not installed on this server")
+        item, path = find_item(item_id)
+        if item["kind"] not in ("pdf", "image"):
+            abort(400, "Only PDFs and pictures can be read")
+        total = pdf_pages(path) if item["kind"] == "pdf" else 1
+        return item, path, total
+
+    def pdf_pages(path: Path) -> int:
+        import pypdfium2 as pdfium
+        document = pdfium.PdfDocument(str(path))
+        try:
+            return len(document)
+        finally:
+            document.close()
+
+    def score_range(total) -> tuple[int, int]:
+        data = request.get_json(silent=True) if request.method in ("POST", "PUT") else None
+        source = data if isinstance(data, dict) else request.args
+        try:
+            return score.parse_pages(source.get("from"), source.get("to"), total)
+        except ValueError as error:
+            abort(400, str(error))
+
+    @app.route("/api/items/<item_id>/score", methods=["GET", "POST", "DELETE"])
+    @logged_in()
+    def item_scores(item_id):
+        """GET: what has been read from this file. POST {from, to}: read pages
+        (slow: it runs in the background). DELETE ?from=&to=: forget one."""
+        if missing_for_scores:
+            return jsonify(available=False, scores=[])
+        item, path, total = score_item(item_id)
+        if request.method == "POST":
+            first, last = score_range(total)
+            scores.request(scores.key(item_id, first, last), path, item["kind"], first, last)
+        elif request.method == "DELETE":
+            first, last = score_range(total)
+            if not scores.discard(scores.key(item_id, first, last)):
+                abort(409, "This is still being read")
+        return jsonify(available=True, pages=total, scores=scores.listing(item_id))
+
+    def ready_score(item_id) -> tuple[str, dict, Path]:
+        item, path, total = score_item(item_id)
+        first, last = score_range(total)
+        key = scores.key(item_id, first, last)
+        if scores.status(key)["state"] != "ready":
+            abort(404, "This has not been read yet")
+        return key, item, path
+
+    @app.get("/api/items/<item_id>/score/musicxml")
+    @logged_in()
+    def score_musicxml(item_id):
+        key, item, _ = ready_score(item_id)
+        scores.touch(key)
+        stem = Path(item["path"]).stem
+        _, _, label = key.partition("-")
+        return send_file(scores.musicxml(key), mimetype="application/vnd.recordare.musicxml+xml",
+                         as_attachment="download" in request.args,
+                         download_name=f"{stem} p{label}.musicxml")
+
+    @app.get("/api/items/<item_id>/score/layout")
+    @logged_in()
+    def score_layout(item_id):
+        key, _, _ = ready_score(item_id)
+        try:
+            return jsonify(scores.layout(key))
+        except Exception as error:
+            log.error("Cannot draw the score: %s", error)
+            abort(500, "The score could not be drawn")
+
+    @app.get("/api/items/<item_id>/score/page/<int:number>")
+    @logged_in()
+    def score_page(item_id, number):
+        key, _, _ = ready_score(item_id)
+        scores.layout(key)
+        target = scores.folder(key) / f"page{number}.png"
+        if not target.exists():
+            abort(404, "No such page")
+        return send_file(target, mimetype="image/png", max_age=3600)
+
+    @app.get("/api/items/<item_id>/score/audio")
+    @logged_in()
+    def score_audio(item_id):
+        key, _, _ = ready_score(item_id)
+        instrument = request.args.get("instrument", "piano")
+        if instrument not in score.INSTRUMENTS:
+            abort(400, "Unknown instrument")
+        try:
+            target = scores.audio(key, instrument)
+        except Exception as error:
+            log.error("Cannot play the score: %s", error)
+            abort(500, "The score could not be played")
+        return send_file(target, mimetype="audio/mp4", conditional=True)
 
     @app.get("/api/items/<item_id>/file")
     @logged_in()

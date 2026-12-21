@@ -80,6 +80,16 @@ class Api extends ChangeNotifier {
         if (quality != null) 'quality': quality,
       });
 
+  /// A part of a file's sheet music: `musicxml`, `layout`, `page/1`, `audio`.
+  Uri scoreUri(String itemId, String what,
+          {required int from, required int to, Map<String, String>? extra}) =>
+      _uri('/items/$itemId/score/$what').replace(queryParameters: {
+        'from': '$from',
+        'to': '$to',
+        'token': token ?? '',
+        ...?extra,
+      });
+
   /// The lesson's cover picture. Lessons without one give a 404.
   Uri coverUri(String lessonId) => _uri('/lessons/$lessonId/cover')
       .replace(queryParameters: {'token': token ?? ''});
