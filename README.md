@@ -89,3 +89,10 @@ gh secret set KEYSTORE_PASSWORD
 gh secret set KEY_PASSWORD
 gh secret set KEY_ALIAS --body fretshelf
 ```
+
+## Licence
+
+FretShelf is free software under the
+[GNU Affero General Public License v3.0](LICENSE) or, at your option, any
+later version. If you run a modified version as a service for others, you must
+offer them its source. Your lessons are yours and are never covered by it.
