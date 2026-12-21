@@ -212,7 +212,7 @@ class Converter:
                 self._state.pop(path.stem, None)
         return removed, freed
 
-    def start_cleaning(self, days: float, every: float = 6 * 3600) -> None:
+    def start_cleaning(self, days: float, also=(), every: float = 6 * 3600) -> None:
         """Every few hours, deletes converted files nobody used for `days`."""
         if days <= 0:
             return
@@ -221,6 +221,9 @@ class Converter:
             while True:
                 try:
                     removed, freed = self.clean(older_than=days * 86400)
+                    for other in also:
+                        more, more_freed = other.clean(older_than=days * 86400)
+                        removed, freed = removed + more, freed + more_freed
                     if removed:
                         log.info("Cache cleanup: removed %d converted files (%.0f MB) unused for %g days",
                                  removed, freed / 1e6, days)

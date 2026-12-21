@@ -55,6 +55,32 @@ The library is re-read once a day (`FRETSHELF_SCAN_HOURS`, `0` turns it off), an
 an admin can do it at any time with *Rescan library* in the app. Favourites and
 progress follow a file as long as it keeps its path.
 
+
+## Sheet music: play along
+
+Open a PDF and tap the music-note button (top right, it fades in with the
+toolbar). The server reads the notes from the page or pages you pick
+([homr](https://github.com/liebharc/homr), about 20 s to a minute a page), and
+you can then switch between the PDF and the music, play it with a moving
+cursor, set the tempo, pick a sound (nylon or steel guitar, electric, piano),
+tap a bar to start there, and download the MusicXML file.
+
+It is a good guess, not a perfect one: always check it against the page.
+homr only reads standard notation, so **guitar tab** comes from the PDF
+itself: if the fret numbers are text in the PDF (as when it was exported from
+notation software), they are lined up with the notes homr read. That gives a
+tab staff, corrects some wrong notes (the tab is exact), and tells you how many
+notes had a printed number (the others get a guessed fingering). Scanned tabs
+have no such text, so they give notation only. Chord names and diagrams are not
+read.
+
+Needs the `omr` extra (`pip install '.[omr]'`, then
+`homr --init` to fetch its models) plus `fluidsynth` and a General MIDI
+soundfont; the Docker image has them (build with `--build-arg OMR=0` to leave
+them out, a lot smaller). Set `FRETSHELF_SOUNDFONT` to use another
+soundfont. Results are kept in the cache and removed like converted videos.
+homr is AGPL-3.0 licensed.
+
 ## Logs
 
 `docker logs -f fretshelf` shows requests, scans, conversions, cover progress

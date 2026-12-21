@@ -14,6 +14,9 @@ import '../offline.dart';
 import 'autoscroll_bar.dart';
 import 'page_bookmarks.dart';
 import 'page_scrubber.dart';
+import 'score_pane.dart';
+import 'score_sheet.dart';
+import '../score.dart';
 
 /// A PDF or scanned page, fitted to the pane. Remembers the page you were on.
 class DocumentPane extends StatefulWidget {
@@ -98,6 +101,30 @@ class DocumentPaneState extends State<DocumentPane>
     _fitAfterRelayout();
   }
 
+  // Sheet music read from this file by the server, shown instead of the PDF.
+  bool _canRead = false; // the server can read music
+  ScoreEntry? _score;
+
+  Future<void> _checkReading() async {
+    if (widget.api.offlineMode) return;
+    try {
+      final data =
+          await widget.api.call('GET', '/items/${widget.item.id}/score');
+      final available = (data as Map)['available'] == true;
+      if (mounted && available != _canRead) {
+        setState(() => _canRead = available);
+      }
+    } on Object {
+      // No server, or an older one: the button just stays hidden.
+    }
+  }
+
+  Future<void> _readMusic() async {
+    final chosen = await showScoreSheet(context,
+        api: widget.api, itemId: widget.item.id, page: _page);
+    if (chosen != null && mounted) setState(() => _score = chosen);
+  }
+
   // The toolbar fades out after a few seconds untouched, and back on a touch.
   static const _barIdle = Duration(seconds: 5);
   bool _barVisible = true;
@@ -153,6 +180,7 @@ class DocumentPaneState extends State<DocumentPane>
     final saved = widget.item.progress?.round() ?? 1;
     if (!_isImage && saved > 1) _page = saved;
     if (!_isImage) _bookmarks.load();
+    _checkReading();
     _wakeBar();
   }
 
@@ -554,8 +582,44 @@ class DocumentPaneState extends State<DocumentPane>
         widget.onNextDocument != null;
     return Stack(
       children: [
-        Positioned.fill(child: _viewer()),
-        if (!_isImage && _pages > 5)
+        Positioned.fill(
+          child: _score != null
+              ? ScorePane(
+                  key: ValueKey('${_score!.from}-${_score!.to}'),
+                  api: widget.api,
+                  itemId: widget.item.id,
+                  entry: _score!)
+              : _viewer(),
+        ),
+        if (_canRead)
+          Positioned(
+            top: 8,
+            right: 8,
+            child: IgnorePointer(
+              ignoring: !_barVisible && _score == null,
+              child: AnimatedOpacity(
+                opacity: _barVisible || _score != null ? 1 : 0,
+                duration: const Duration(milliseconds: 300),
+                child: Material(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerHighest
+                      .withValues(alpha: 0.85),
+                  shape: const StadiumBorder(),
+                  child: _score != null
+                      ? TextButton.icon(
+                          onPressed: () => setState(() => _score = null),
+                          icon: const Icon(Icons.picture_as_pdf_outlined),
+                          label: const Text('Back to PDF'))
+                      : IconButton(
+                          tooltip: 'Sheet music: play along',
+                          onPressed: _readMusic,
+                          icon: const Icon(Icons.music_note)),
+                ),
+              ),
+            ),
+          ),
+        if (_score == null && !_isImage && _pages > 5)
           Positioned(
             top: 8,
             bottom: 64,
@@ -564,7 +628,7 @@ class DocumentPaneState extends State<DocumentPane>
             width: 160,
             child: PageScrubber(page: _page, pages: _pages, onJump: showPage),
           ),
-        if (_autoscrollOpen) ...[
+        if (_autoscrollOpen && _score == null) ...[
           // Where we are in the page.
           Positioned(
             top: 0,
@@ -588,6 +652,7 @@ class DocumentPaneState extends State<DocumentPane>
             ),
           ),
         ],
+        if (_score == null)
         Positioned(
           bottom: 8,
           left: 4,

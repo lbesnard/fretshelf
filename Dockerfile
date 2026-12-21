@@ -24,7 +24,9 @@ RUN gcc -O2 -fPIC -shared -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_FTS5 -DSQLITE_EN
 
 # ── Stage 3: the server ──────────────────────────────────────────────────────
 FROM python:3.12-slim-trixie
+# fluidsynth and the soundfont are for playing back sheet music (see OMR below).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    fluidsynth fluid-soundfont-gm libcairo2 \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=sqlite /build/libsqlite3.so.0 /usr/local/lib/
@@ -33,7 +35,11 @@ RUN ldconfig && python -c "import sqlite3; assert sqlite3.sqlite_version_info >=
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY server/ ./server/
-RUN pip install --no-cache-dir .
+# Reading sheet music from pictures (homr) adds several hundred MB. Build without it
+# with:  docker build --build-arg OMR=0 .
+ARG OMR=1
+RUN if [ "$OMR" = "1" ]; then pip install --no-cache-dir ".[omr]" && homr --init; \
+    else pip install --no-cache-dir .; fi
 
 COPY --from=web /src/build/web/ /app/web/
 
