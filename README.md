@@ -49,6 +49,12 @@ Ones not used for 30 days are deleted automatically (change it with
 `FRETSHELF_CACHE_DAYS`; `0` turns it off). An admin can also see its size and
 empty it from the app's Settings. Either way they are made again when needed.
 
+## Library changes
+
+The library is re-read once a day (`FRETSHELF_SCAN_HOURS`, `0` turns it off), and
+an admin can do it at any time with *Rescan library* in the app. Favourites and
+progress follow a file as long as it keeps its path.
+
 ## Logs
 
 `docker logs -f fretshelf` shows requests, scans, conversions, cover progress
