@@ -157,13 +157,16 @@ def create_app(config: Config) -> Flask:
             """
             SELECT l.*, f.lesson_id IS NOT NULL AS favourite,
                    (SELECT group_concat(DISTINCT kind) FROM items i WHERE i.lesson_id = l.id) AS kinds,
-                   (SELECT max(updated_at) FROM progress p
-                     WHERE p.lesson_id = l.id AND p.user_id = ?) AS last_opened
+                   -- Progress: for lessons opened before `opened` existed.
+                   coalesce(o.opened_at,
+                            (SELECT max(updated_at) FROM progress p
+                              WHERE p.lesson_id = l.id AND p.user_id = ?)) AS last_opened
             FROM lessons l
+            LEFT JOIN opened o ON o.lesson_id = l.id AND o.user_id = ?
             LEFT JOIN favourites f ON f.lesson_id = l.id AND f.user_id = ?
             ORDER BY l.category COLLATE NOCASE, l.artist COLLATE NOCASE, l.title COLLATE NOCASE
             """,
-            g.user["id"], g.user["id"],
+            g.user["id"], g.user["id"], g.user["id"],
         )
         for row in rows:
             row["favourite"] = bool(row["favourite"])
@@ -307,6 +310,25 @@ def create_app(config: Config) -> Flask:
         else:
             db.execute("DELETE FROM favourites WHERE user_id = ? AND lesson_id = ?", g.user["id"], lesson_id)
         return jsonify(favourite=request.method == "PUT")
+
+    @app.put("/api/lessons/<lesson_id>/opened")
+    @logged_in()
+    def opened(lesson_id):
+        # The device says when: it may have been offline at the time.
+        at = body().get("at")
+        now = int(time.time())
+        if isinstance(at, bool) or not isinstance(at, int) or at < 0:
+            abort(400, "Expected a time")
+        if not db.one("SELECT 1 FROM lessons WHERE id = ?", lesson_id):
+            abort(404, "Lesson not found")
+        db.execute(
+            """
+            INSERT INTO opened VALUES (?,?,?)
+            ON CONFLICT DO UPDATE SET opened_at = max(opened_at, excluded.opened_at)
+            """,
+            g.user["id"], lesson_id, min(at, now),
+        )
+        return jsonify(ok=True)
 
     # ── media ───────────────────────────────────────────────────────────────
     def find_item(item_id) -> tuple[dict, Path]:

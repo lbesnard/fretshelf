@@ -120,6 +120,31 @@ def test_progress_and_bookmarks(app):
     client.delete(bookmark, headers=headers)
 
 
+def test_last_opened(app):
+    client, headers = login(app)
+    lesson = first_lesson(client, headers)
+
+    def last_opened(client=client, headers=headers):
+        return client.get("/api/lessons", headers=headers).get_json()[0]["last_opened"]
+
+    def opened(at, lesson_id=lesson["id"]):
+        return client.put(f"/api/lessons/{lesson_id}/opened", json={"at": at}, headers=headers).status_code
+
+    assert last_opened() is None
+    # Before openings were recorded, progress is all there is.
+    client.put(f"/api/items/{lesson['items'][0]['id']}/progress", json={"position": 2}, headers=headers)
+    assert last_opened() >= time.time() - 60
+    # Opened offline a while ago and only sent now: the time it was opened counts.
+    assert opened(1_700_000_000) == 200
+    assert last_opened() == 1_700_000_000
+    assert opened(1_600_000_000) == 200  # another device catching up
+    assert last_opened() == 1_700_000_000
+    assert opened(int(time.time()) + 99_999) == 200  # a clock that runs ahead
+    assert last_opened() <= time.time()
+    assert [opened("x"), opened(None), opened(-1), opened(1, "nope")] == [400, 400, 400, 404]
+    assert last_opened(*login(app, "kid")) is None
+
+
 def test_https_behind_proxy_gives_secure_cookie(config, monkeypatch):
     monkeypatch.setenv("FRETSHELF_BEHIND_PROXY", "1")
     app = create_app(config)

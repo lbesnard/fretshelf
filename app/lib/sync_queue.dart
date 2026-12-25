@@ -77,8 +77,16 @@ class SyncQueue {
   }
 
   static String favouriteKey(String lessonId) => 'fav:$lessonId';
+  static String openedKey(String lessonId) => 'opened:$lessonId';
   static String linkKey(String lessonId, String mediaId) =>
       'link:$lessonId:$mediaId';
+
+  /// Notes that a lesson was opened now, for the Recent list.
+  Future<void> opened(String lessonId) => put(
+      openedKey(lessonId),
+      'PUT',
+      '/lessons/$lessonId/opened',
+      {'at': DateTime.now().millisecondsSinceEpoch ~/ 1000});
 
   /// Puts changes that haven't reached the server yet on top of a lesson, so
   /// what you did offline shows even though the saved copy is older.
@@ -105,12 +113,15 @@ class SyncQueue {
     }
   }
 
-  /// Same for the library list: hearts changed offline.
+  /// Same for the library list: hearts changed and lessons opened offline.
   void applyToSummaries(Iterable<LessonSummary> lessons) {
     final queue = {for (final op in _read()) op['key'] as String: op};
     for (final lesson in lessons) {
       final heart = queue[favouriteKey(lesson.id)];
       if (heart != null) lesson.favourite = heart['method'] == 'PUT';
+      final opened = queue[openedKey(lesson.id)];
+      final at = (opened?['body'] as Map?)?['at'] as int?;
+      if (at != null && at > (lesson.lastOpened ?? 0)) lesson.lastOpened = at;
     }
   }
 }

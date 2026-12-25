@@ -114,13 +114,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
       for (final l in data ?? [])
         LessonSummary.fromJson(l as Map<String, dynamic>),
     ];
-    // Hearts changed while offline show at once.
+    // Hearts changed and lessons opened while offline show at once.
     SyncQueue(widget.api).applyToSummaries(lessons);
     setState(() {
+      // Only when the connection goes: later, keep the list the user picked.
+      if (offline && !_isOffline && _offline.supported) {
+        _filter = LibraryFilter.downloaded;
+      }
       _lessons = lessons;
       _loading = false;
       _isOffline = offline;
-      if (offline && _offline.supported) _filter = LibraryFilter.downloaded;
     });
   }
 
@@ -226,6 +229,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     // What you did offline and hasn't reached the server yet.
     SyncQueue(widget.api).applyTo(lesson);
+    await SyncQueue(widget.api).opened(lesson.id);
+    if (!mounted) return;
     _inLesson = true;
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => StudyScreen(
@@ -490,8 +495,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
       filter: _filter,
       downloaded: _offline.lessonIds,
     );
+    // Folders are sorted by name, which would hide what was opened last.
+    final tree = _tree && _filter != LibraryFilter.recent;
     // Searching or filtering opens every folder, so matches are visible.
-    final rows = _tree
+    final rows = tree
         ? treeRows(shown, _openFolders,
             openAll: _query.isNotEmpty || _filter != LibraryFilter.all)
         : const <TreeRow>[];
@@ -632,8 +639,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 : shown.isEmpty
                     ? const Center(child: Text('No lessons here'))
                     : ListView.builder(
-                        itemCount: _tree ? rows.length : shown.length,
-                        itemBuilder: (context, index) => _tree
+                        itemCount: tree ? rows.length : shown.length,
+                        itemBuilder: (context, index) => tree
                             ? _treeLine(rows[index])
                             : _lessonLine(shown[index]),
                       ),

@@ -19,7 +19,9 @@ class LessonSummary {
 
   /// Folder path in the library, used by the tree view.
   final String path;
-  final int? lastOpened;
+
+  /// Seconds since 1970, or null if never opened.
+  int? lastOpened;
 
   factory LessonSummary.fromJson(Map<String, dynamic> json) => LessonSummary(
         id: json['id'] as String,

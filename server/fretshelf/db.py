@@ -88,6 +88,16 @@ MIGRATIONS = [
         PRIMARY KEY (user_id, id)
     );
     """,
+    # When a user last opened a lesson. Progress can't tell: it is only saved
+    # once a page turns or a video plays, and late when the device was offline.
+    """
+    CREATE TABLE opened (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        lesson_id TEXT NOT NULL,
+        opened_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, lesson_id)
+    );
+    """,
 ]
 
 
