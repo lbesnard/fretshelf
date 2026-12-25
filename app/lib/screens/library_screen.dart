@@ -8,11 +8,14 @@ import '../api.dart';
 import '../downloads.dart';
 import '../favourite_pages.dart';
 import '../file_tree.dart';
+import '../metronome/controller.dart';
 import '../models.dart';
 import '../bookmark_sync.dart';
 import '../offline.dart';
 import '../sync_queue.dart';
 import '../tree.dart';
+import '../tuner/controller.dart';
+import '../widgets/practice_tools.dart';
 import '../widgets/theme_button.dart';
 import 'folders_screen.dart';
 import 'settings_screen.dart';
@@ -39,6 +42,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   late bool _tree = widget.api.prefs.getBool('tree_view') ?? false;
   late final Set<String> _openFolders =
       (widget.api.prefs.getStringList('open_folders') ?? []).toSet();
+
+  late final _metronome = MetronomeController(widget.api.prefs);
+  late final _tuner = TunerController(widget.api);
+  late final _tools = PracticeTools(_metronome, _tuner);
+
+  /// An open lesson uses the metronome and tuner too. It can outlive this
+  /// screen, when the server signs you out in the middle of it.
+  bool _inLesson = false;
 
   late final AppLifecycleListener _lifecycle;
   final _askedAbout = <String>{};
@@ -73,7 +84,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void dispose() {
     _downloads.removeListener(_redraw);
     _lifecycle.dispose();
+    _tools.dispose();
+    if (!_inLesson) _disposeTools();
     super.dispose();
+  }
+
+  void _disposeTools() {
+    _metronome.dispose();
+    _tuner.dispose();
   }
 
   Future<void> _load() async {
@@ -208,16 +226,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
     }
     // What you did offline and hasn't reached the server yet.
     SyncQueue(widget.api).applyTo(lesson);
+    _inLesson = true;
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => StudyScreen(
           api: widget.api,
           offline: _offline,
           downloads: _downloads,
+          metronome: _metronome,
+          tuner: _tuner,
           lesson: lesson!,
           serverUnreachable: fromDevice,
           startItemId: itemId,
           startPage: page),
     ));
+    // Leaving a lesson silences it.
+    await _metronome.stop();
+    await _tuner.stop();
+    _inLesson = false;
+    if (!mounted) return _disposeTools();
     await _load();
   }
 
@@ -469,10 +495,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ? treeRows(shown, _openFolders,
             openAll: _query.isNotEmpty || _filter != LibraryFilter.all)
         : const <TreeRow>[];
+    // A phone has no room for every button: two go in the menu.
+    final narrow = MediaQuery.sizeOf(context).width < 600;
     return Scaffold(
+      key: _tools.scaffold,
+      endDrawer: _tools.drawer,
+      endDrawerEnableOpenDragGesture: false,
+      onEndDrawerChanged: _tools.drawerChanged,
       appBar: AppBar(
         title: Text(_isOffline ? 'FretShelf (offline)' : 'FretShelf'),
         actions: [
+          ..._tools.buttons(),
           IconButton(
               tooltip: _tree ? 'List view' : 'Folder view',
               onPressed: () {
@@ -494,13 +527,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
               tooltip: 'Favourite pages',
               onPressed: _showFavouritePages,
               icon: const Icon(Icons.bookmark_added_outlined)),
-          ThemeButton(api: widget.api),
-          IconButton(
-              tooltip: 'Refresh',
-              onPressed: _load,
-              icon: const Icon(Icons.refresh)),
+          if (!narrow) ...[
+            ThemeButton(api: widget.api),
+            IconButton(
+                tooltip: 'Refresh',
+                onPressed: _load,
+                icon: const Icon(Icons.refresh)),
+          ],
           PopupMenuButton<String>(
             onSelected: (choice) async {
+              if (choice == 'refresh') await _load();
+              if (choice == 'theme' && context.mounted) {
+                await widget.api.setDarkMode(
+                    Theme.of(context).brightness == Brightness.light);
+              }
               if (choice == 'logout') await widget.api.logout();
               if (choice == 'scan') await _rescan();
               if (choice == 'settings' && context.mounted) {
@@ -515,6 +555,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
               }
             },
             itemBuilder: (_) => [
+              if (narrow) ...[
+                const PopupMenuItem(value: 'refresh', child: Text('Refresh')),
+                PopupMenuItem(
+                    value: 'theme',
+                    child: Text(Theme.of(context).brightness == Brightness.dark
+                        ? 'Day mode'
+                        : 'Night mode')),
+              ],
               if (_offline.supported)
                 const PopupMenuItem(value: 'settings', child: Text('Settings')),
               if (widget.api.isAdmin) ...[

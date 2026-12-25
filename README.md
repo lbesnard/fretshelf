@@ -91,7 +91,7 @@ Built on the work of [Tuner](https://codeberg.org/thetwom/Tuner), the Android
 app by Michael Moessner: its pitch detection is ported here
 ([licence](#licence)). If you like this one, try the original, which does more.
 
-Tap the tuning fork next to the metronome. It finds the string you play; tap a
+Tap the tuning fork next to the metronome, on the main screen or in a lesson. It finds the string you play; tap a
 string to stay on that one. Tunings you add are kept on the device and on the
 server, so they work offline and show up on your other devices. To bring yours
 over from the Tuner app, export them there
