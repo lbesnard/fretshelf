@@ -138,16 +138,19 @@ class DocumentPaneState extends State<DocumentPane>
     if (!_barVisible) setState(() => _barVisible = true);
   }
 
-  // For turning pages with the mouse wheel or a swipe.
+  // For turning pages with the mouse wheel, a swipe or a tap.
   final _fingers = <int>{};
   Offset _swipeStart = Offset.zero;
+  Duration _pressedAt = Duration.zero;
+  bool _tapOnlyCloses = false; // a menu or selected text may be showing
+  bool _held = false; // the last press was long, or a right click
   bool _pinched = false;
   DateTime _lastWheel = DateTime(0);
 
   // Autoscroll: how far through the current page we are, from 0 to 1.
   late ScrollSettings _scroll =
       ScrollSettings.load(widget.api.prefs.getStringList(_scrollKey));
-  late final Ticker _ticker = createTicker(_tick);
+  late final Ticker _ticker;
   Duration _lastTick = Duration.zero;
   double _through = 0;
   double _beats = 0;
@@ -177,6 +180,7 @@ class DocumentPaneState extends State<DocumentPane>
   @override
   void initState() {
     super.initState();
+    _ticker = createTicker(_tick);
     final saved = widget.item.progress?.round() ?? 1;
     if (!_isImage && saved > 1) _page = saved;
     if (!_isImage) _bookmarks.load();
@@ -381,7 +385,11 @@ class DocumentPaneState extends State<DocumentPane>
     _wakeBar();
     if (_fingers.isEmpty) {
       _swipeStart = event.position;
+      _pressedAt = event.timeStamp;
       _pinched = false;
+      _tapOnlyCloses = _held ||
+          (_pdf.isReady && _pdf.textSelectionDelegate.hasSelectedText);
+      _held = event.buttons != kPrimaryButton;
     }
     _fingers.add(event.pointer);
     if (_fingers.length > 1) _pinched = true;
@@ -389,6 +397,7 @@ class DocumentPaneState extends State<DocumentPane>
 
   void _pointerUp(PointerEvent event) {
     _fingers.remove(event.pointer);
+    if (_fingers.isEmpty && !_pinched && _tapped(event)) return;
     // While scrolling, dragging has already moved us (see _nudge).
     if (_fingers.isNotEmpty || _pinched || _ticker.isActive || _zoomedIn) {
       return;
@@ -406,6 +415,27 @@ class DocumentPaneState extends State<DocumentPane>
       along < 0 ? nextPage() : previousPage();
       if (_page == before) fitPage(); // first or last page: snap back
     });
+  }
+
+  /// Tapping the left or right third turns the page. The middle only brings
+  /// back the toolbar. Returns whether the page was turned.
+  ///
+  /// Not done with the viewer's own tap callback: that waits to see if a second
+  /// tap follows, so it is slow and misses pages when tapping quickly.
+  bool _tapped(PointerEvent event) {
+    if ((event.position - _swipeStart).distance >= 10) return false;
+    // A long press selects text or opens a menu.
+    if (event.timeStamp - _pressedAt >= kLongPressTimeout) _held = true;
+    if (_held || _tapOnlyCloses || !_pdf.isReady) return false;
+    final across = event.localPosition.dx / context.size!.width;
+    if (across < 1 / 3) {
+      previousPage();
+    } else if (across > 2 / 3) {
+      nextPage();
+    } else {
+      return false;
+    }
+    return true;
   }
 
   /// Pages one under the other, for autoscroll.

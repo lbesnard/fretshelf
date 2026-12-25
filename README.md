@@ -5,6 +5,8 @@ Web app and Android app, with offline downloads.
 
 - Video and PDF side by side, top and bottom, or one at a time, without losing
   your place in either (press `S` to flip)
+- Turn PDF pages quickly while playing: tap the right side for the next page,
+  the left side for the previous one (or swipe, or use the arrow keys)
 - Chapters from the file, plus your own; A–B looping; slow-down
 - A metronome in a side drawer: tempo, tap tempo, beats per bar, subdivisions,
   six click sounds (`N` starts and stops it)
