@@ -8,6 +8,8 @@ Web app and Android app, with offline downloads.
 - Chapters from the file, plus your own; A–B looping; slow-down
 - A metronome in a side drawer: tempo, tap tempo, beats per bar, subdivisions,
   six click sounds (`N` starts and stops it)
+- A tuner next to it (`T` opens it): guitar and other tunings, or your own,
+  saved to your account
 - Favourites, resume where you left off, per user
 - Reads your folders as they are, from a **read-only** mount
   ([how](docs/LIBRARY.md))
@@ -81,6 +83,21 @@ them out, a lot smaller). Set `FRETSHELF_SOUNDFONT` to use another
 soundfont. Results are kept in the cache and removed like converted videos.
 homr is AGPL-3.0 licensed.
 
+## Tuner
+
+Built on the work of [Tuner](https://codeberg.org/thetwom/Tuner), the Android
+app by Michael Moessner: its pitch detection is ported here
+([licence](#licence)). If you like this one, try the original, which does more.
+
+Tap the tuning fork next to the metronome. It finds the string you play; tap a
+string to stay on that one. Tunings you add are kept on the device and on the
+server, so they work offline and show up on your other devices. To bring yours
+over from the Tuner app, export them there
+and choose *Import from the Tuner app* in the tuner's menu.
+
+In a browser the microphone only works over https (or on `localhost`). The
+Android app has no such limit.
+
 ## Logs
 
 `docker logs -f fretshelf` shows requests, scans, conversions, cover progress
@@ -128,3 +145,9 @@ FretShelf is free software under the
 [GNU Affero General Public License v3.0](LICENSE) or, at your option, any
 later version. If you run a modified version as a service for others, you must
 offer them its source. Your lessons are yours and are never covered by it.
+
+The tuner's pitch detection, note finding and import (`app/lib/tuner/pitch.dart`
+and `app/lib/tuner/tunings.dart`) are ported from
+[Tuner](https://codeberg.org/thetwom/Tuner) 8.1.0, copyright Michael Moessner,
+and stay under the
+[GNU General Public License v3.0](LICENSES/GPL-3.0-or-later.txt) or later.

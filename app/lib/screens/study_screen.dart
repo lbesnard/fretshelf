@@ -11,6 +11,7 @@ import '../file_tree.dart';
 import '../fullscreen.dart';
 import '../metronome/controller.dart';
 import '../models.dart';
+import '../tuner/controller.dart';
 import '../offline.dart';
 import '../widgets/document_pane.dart';
 import '../widgets/media_pane.dart';
@@ -19,6 +20,8 @@ import '../widgets/metronome_icon.dart';
 import '../widgets/pane.dart';
 import '../widgets/split_view.dart';
 import '../widgets/theme_button.dart';
+import '../widgets/tuner_drawer.dart';
+import '../widgets/tuner_icon.dart';
 import '../widgets/not_downloaded.dart';
 import 'files_screen.dart';
 
@@ -64,6 +67,13 @@ class _StudyScreenState extends State<StudyScreen> {
   final _scaffold = GlobalKey<ScaffoldState>();
   late final MetronomeController _metronome =
       MetronomeController(widget.api.prefs);
+  late final TunerController _tuner = TunerController(widget.api);
+
+  // Don't listen from the background.
+  late final AppLifecycleListener _lifecycle;
+
+  /// Which of the two the side drawer shows.
+  bool _drawerIsTuner = false;
 
   /// Set while the PDF alone fills the screen: the view to go back to.
   ViewMode? _beforePdfFullscreen;
@@ -124,6 +134,13 @@ class _StudyScreenState extends State<StudyScreen> {
   void initState() {
     super.initState();
     widget.downloads.addListener(_redraw);
+    _lifecycle = AppLifecycleListener(
+      onHide: _tuner.stop,
+      onShow: () {
+        final open = _scaffold.currentState?.isEndDrawerOpen ?? false;
+        if (open && _drawerIsTuner) _tuner.start();
+      },
+    );
     if (_keepAwake) _applyKeepAwake();
     final view = WidgetsBinding.instance.platformDispatcher.views.first;
     final portrait = view.physicalSize.height > view.physicalSize.width;
@@ -168,10 +185,24 @@ class _StudyScreenState extends State<StudyScreen> {
   void dispose() {
     widget.downloads.removeListener(_redraw);
     _metronome.dispose();
+    _lifecycle.dispose();
+    _tuner.dispose();
     _stopListening();
     if (_keepAwake) WakelockPlus.disable().catchError((_) {});
     if (_fullscreen) setFullscreen(false);
     super.dispose();
+  }
+
+  void _openDrawer({required bool tuner}) {
+    setState(() => _drawerIsTuner = tuner);
+    final scaffold = _scaffold.currentState;
+    if (scaffold == null) return;
+    // Already open with the other one in it: no "opened" event follows.
+    if (scaffold.isEndDrawerOpen) {
+      tuner ? _tuner.start() : _tuner.stop();
+    } else {
+      scaffold.openEndDrawer();
+    }
   }
 
   void _toggleFullscreen() {
@@ -489,6 +520,7 @@ class _StudyScreenState extends State<StudyScreen> {
     ('H  L', 'Video back / forward 5 s'),
     ('M', 'Mute / unmute'),
     ('N', 'Metronome on / off'),
+    ('T', 'Tuner'),
     ('C', 'Add a chapter here'),
     ('B', 'Bookmark this PDF page'),
     ('A', 'Start / pause PDF autoscroll'),
@@ -660,6 +692,7 @@ class _StudyScreenState extends State<StudyScreen> {
       banner: _suggestion(),
       child: document,
     );
+    final narrow = MediaQuery.sizeOf(context).width < 600;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyS): _swap,
@@ -687,6 +720,8 @@ class _StudyScreenState extends State<StudyScreen> {
         const SingleActivator(LogicalKeyboardKey.keyM): () =>
             _player?.currentState?.toggleMute(),
         const SingleActivator(LogicalKeyboardKey.keyN): _metronome.toggle,
+        const SingleActivator(LogicalKeyboardKey.keyT): () =>
+            _openDrawer(tuner: true),
         const SingleActivator(LogicalKeyboardKey.keyB): () =>
             _viewer?.currentState?.addBookmark(),
         const SingleActivator(LogicalKeyboardKey.keyC): () =>
@@ -707,7 +742,12 @@ class _StudyScreenState extends State<StudyScreen> {
           key: _scaffold,
           // Dragging in from the edge would fight with the PDF page handle.
           endDrawerEnableOpenDragGesture: false,
-          endDrawer: MetronomeDrawer(metronome: _metronome),
+          endDrawer: _drawerIsTuner
+              ? TunerDrawer(tuner: _tuner)
+              : MetronomeDrawer(metronome: _metronome),
+          // The microphone is only on while you can see the tuner.
+          onEndDrawerChanged: (open) =>
+              open && _drawerIsTuner ? _tuner.start() : _tuner.stop(),
           appBar: _fullscreen ? null : AppBar(
             title: downloaded
                 ? Column(
@@ -726,25 +766,32 @@ class _StudyScreenState extends State<StudyScreen> {
                     tooltip: 'Keyboard shortcuts (?)',
                     onPressed: _showShortcuts,
                     icon: const Icon(Icons.keyboard_outlined)),
-              ThemeButton(api: widget.api),
-              IconButton(
-                tooltip: _keepAwake
-                    ? 'Screen stays on: tap to let it sleep'
-                    : 'Keep the screen on',
-                isSelected: _keepAwake,
-                onPressed: _toggleKeepAwake,
-                icon: const Icon(Icons.lightbulb_outline),
-                selectedIcon: const Icon(Icons.lightbulb),
-              ),
+              if (!narrow) ...[
+                ThemeButton(api: widget.api),
+                IconButton(
+                  tooltip: _keepAwake
+                      ? 'Screen stays on: tap to let it sleep'
+                      : 'Keep the screen on',
+                  isSelected: _keepAwake,
+                  onPressed: _toggleKeepAwake,
+                  icon: const Icon(Icons.lightbulb_outline),
+                  selectedIcon: const Icon(Icons.lightbulb),
+                ),
+              ],
               ListenableBuilder(
                 listenable: _metronome,
                 builder: (context, _) => IconButton(
                   tooltip: 'Metronome (N starts and stops it)',
                   isSelected: _metronome.running,
-                  onPressed: () => _scaffold.currentState?.openEndDrawer(),
+                  onPressed: () => _openDrawer(tuner: false),
                   icon: const MetronomeIcon(),
                   selectedIcon: const MetronomeIcon(filled: true),
                 ),
+              ),
+              IconButton(
+                tooltip: 'Tuner (T)',
+                onPressed: () => _openDrawer(tuner: true),
+                icon: const TunerIcon(),
               ),
               IconButton(
                 tooltip: 'Favourite',
@@ -769,6 +816,27 @@ class _StudyScreenState extends State<StudyScreen> {
                   tooltip: 'All files',
                   onPressed: _showFiles,
                   icon: const Icon(Icons.folder_open)),
+              // A phone has no room for these two next to the others.
+              if (narrow)
+                PopupMenuButton<VoidCallback>(
+                  tooltip: 'More',
+                  onSelected: (action) => action(),
+                  itemBuilder: (context) => [
+                    CheckedPopupMenuItem(
+                      value: _toggleKeepAwake,
+                      checked: _keepAwake,
+                      child: const Text('Keep the screen on'),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: () => widget.api.setDarkMode(
+                          Theme.of(this.context).brightness ==
+                              Brightness.light),
+                      checked:
+                          Theme.of(context).brightness == Brightness.dark,
+                      child: const Text('Dark theme'),
+                    ),
+                  ],
+                ),
             ],
           ),
           body: SafeArea(

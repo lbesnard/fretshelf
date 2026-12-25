@@ -77,6 +77,17 @@ MIGRATIONS = [
         PRIMARY KEY (lesson_id, media_id)
     );
     """,
+    # A user's own tunings for the tuner. The device makes the id, so one made
+    # offline can be sent twice without appearing twice.
+    """
+    CREATE TABLE tunings (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        notes TEXT NOT NULL,
+        PRIMARY KEY (user_id, id)
+    );
+    """,
 ]
 
 
