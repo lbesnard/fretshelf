@@ -137,8 +137,9 @@ class MetronomeDrawer extends StatelessWidget {
                   : null,
               icon: const Icon(Icons.add_circle_outline),
             ),
-            const Spacer(),
-            Text('Accent the first'),
+            // Wraps when the device's text size is large.
+            const Expanded(
+                child: Text('Accent the first', textAlign: TextAlign.end)),
             Switch(
               value: s.accent,
               onChanged: (v) => set(s.copyWith(accent: v)),
