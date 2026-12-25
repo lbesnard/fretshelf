@@ -333,3 +333,27 @@ def test_scheduled_scan_picks_up_new_files(app, config, monkeypatch):
         pause(0.05)
     assert db.one("SELECT 1 FROM lessons WHERE title = 'Lesson'")
     assert waits[0] == 2 * 3600
+
+
+def test_tunings_are_per_user_and_safe_to_send_twice(app):
+    client, admin = login(app)
+    kid_client, kid = login(app, "kid")
+    tuning = {"name": "Drop C", "notes": [36, 43, 48, 53, 57, 62]}
+    for _ in range(2):
+        assert client.put("/api/tunings/abc", headers=admin, json=tuning).status_code == 200
+    assert client.get("/api/tunings", headers=admin).get_json() == [{"id": "abc", **tuning}]
+    assert kid_client.get("/api/tunings", headers=kid).get_json() == []
+
+    kid_client.put("/api/tunings/abc", headers=kid, json={"name": "Kid's", "notes": [40]})
+    kid_client.delete("/api/tunings/abc", headers=kid)
+    assert client.get("/api/tunings", headers=admin).get_json()[0]["name"] == "Drop C"
+    client.delete("/api/tunings/abc", headers=admin)
+    assert client.get("/api/tunings", headers=admin).get_json() == []
+
+
+def test_bad_tunings_are_refused(app):
+    client, headers = login(app)
+    for bad in ({"name": "", "notes": [40]}, {"name": "x", "notes": []}, {"name": "x", "notes": ["E"]},
+                {"name": "x", "notes": [True]}, {"name": "x", "notes": [200]}, {"name": "x"}):
+        assert client.put("/api/tunings/abc", headers=headers, json=bad).status_code == 400
+    assert app.test_client().get("/api/tunings").status_code == 401

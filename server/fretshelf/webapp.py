@@ -1,6 +1,7 @@
 """HTTP API, and static hosting of the Flutter web app."""
 
 import functools
+import json
 import logging
 import os
 import threading
@@ -558,6 +559,36 @@ def create_app(config: Config) -> Flask:
     @logged_in()
     def delete_bookmark(bookmark_id):
         db.execute("DELETE FROM bookmarks WHERE id = ? AND user_id = ?", bookmark_id, g.user["id"])
+        return jsonify(ok=True)
+
+    # ── tuner ───────────────────────────────────────────────────────────────
+    @app.get("/api/tunings")
+    @logged_in()
+    def tunings():
+        rows = db.query("SELECT id, name, notes FROM tunings WHERE user_id = ? ORDER BY name COLLATE NOCASE",
+                        g.user["id"])
+        return jsonify([{**row, "notes": json.loads(row["notes"])} for row in rows])
+
+    @app.put("/api/tunings/<tuning_id>")
+    @logged_in()
+    def save_tuning(tuning_id):
+        data = body()
+        name = str(data.get("name", "")).strip()[:100]
+        notes = data.get("notes")
+        if not name or len(tuning_id) > 64:
+            abort(400, "Expected a name")
+        # MIDI note numbers, one for each string.
+        if (not isinstance(notes, list) or not 1 <= len(notes) <= 24
+                or not all(type(n) is int and 0 <= n <= 127 for n in notes)):
+            abort(400, "Expected 1 to 24 notes")
+        db.execute("INSERT OR REPLACE INTO tunings (user_id, id, name, notes) VALUES (?,?,?,?)",
+                   g.user["id"], tuning_id, name, json.dumps(notes))
+        return jsonify(id=tuning_id, name=name, notes=notes)
+
+    @app.delete("/api/tunings/<tuning_id>")
+    @logged_in()
+    def delete_tuning(tuning_id):
+        db.execute("DELETE FROM tunings WHERE user_id = ? AND id = ?", g.user["id"], tuning_id)
         return jsonify(ok=True)
 
     # ── organising (admin) ──────────────────────────────────────────────────
