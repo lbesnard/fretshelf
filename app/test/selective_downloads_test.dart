@@ -16,6 +16,14 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeFetcher implements Fetcher {
+  bool? wifiOnly;
+
+  @override
+  bool get canWaitForWifi => true;
+
+  @override
+  Future<void> setWifiOnly(bool on) async => wifiOnly = on;
+
   final fetched = <String>[];
   final cancelled = <String>[];
   final active = <String>{};

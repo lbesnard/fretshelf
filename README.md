@@ -7,6 +7,8 @@ Web app and Android app, with offline downloads.
   your place in either (press `S` to flip)
 - Turn PDF pages quickly while playing: tap the right side for the next page,
   the left side for the previous one (or swipe, or use the arrow keys)
+- Pick a smaller picture (720p, 480p or 360p) to save data. It starts within
+  seconds, because the server converts the video while you watch
 - Chapters from the file, plus your own; A–B looping; slow-down
 - A metronome in a side drawer: tempo, tap tempo, beats per bar, subdivisions,
   six click sounds (`N` starts and stops it)
@@ -59,6 +61,11 @@ Converted videos are kept in the cache folder so each is made only once.
 Ones not used for 30 days are deleted automatically (change it with
 `FRETSHELF_CACHE_DAYS`; `0` turns it off). An admin can also see its size and
 empty it from the app's Settings. Either way they are made again when needed.
+
+A smaller size picked in the player is converted while it plays, from wherever
+you jump to, and kept in the same cache. This works in the Android app, Safari,
+and Chrome or Edge 142 and later. Other browsers play the original the first
+time, while the smaller copy is made for the next.
 
 ## Library changes
 

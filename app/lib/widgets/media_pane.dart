@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
 import '../api.dart';
+import '../hls.dart';
 import '../sync_queue.dart';
 import '../models.dart';
 import '../offline.dart';
@@ -46,6 +47,15 @@ class MediaPaneState extends State<MediaPane> {
   bool _finished = false;
   double _speed = 1;
 
+  // How the server would send each smaller size of this video: 'file',
+  // 'live' (converted while it plays) or 'original'. Empty: only one size.
+  Map<String, String> _qualities = {};
+
+  /// The size to stream videos in: 'original', or a height such as '480'.
+  /// One choice for the whole app.
+  String get _quality =>
+      widget.api.prefs.getString('stream_quality') ?? 'original';
+
   // One volume for the whole app, remembered between lessons.
   late double _volume = widget.api.prefs.getDouble('volume') ?? 1;
   late bool _muted = widget.api.prefs.getBool('muted') ?? false;
@@ -83,7 +93,8 @@ class MediaPaneState extends State<MediaPane> {
         '$_itemPath/progress', {'position': seconds}).ignore();
   }
 
-  Future<void> _open() async {
+  /// [at] and [play] carry on from where another quality was.
+  Future<void> _open({Duration? at, bool? play}) async {
     if (widget.item.kind == 'dvd') {
       setState(() => _status =
           'This DVD has not been converted yet.\n\nOn the server, run:\nfretshelf convert-dvds /library --run\nthen rescan the library.');
@@ -92,30 +103,33 @@ class MediaPaneState extends State<MediaPane> {
     try {
       final local =
           widget.offline.filePath(widget.lessonId, widget.item.id);
-      if (local == null) await _waitUntilPlayable();
-      if (!mounted) return;
       final video = local != null
           ? widget.offline.fileController(local)
-          : VideoPlayerController.networkUrl(
-              widget.api.fileUri(widget.item.id));
-      await video.initialize();
+          : await _stream();
+      if (!mounted) return;
+      try {
+        await video.initialize();
+      } catch (_) {
+        await video.dispose();
+        rethrow;
+      }
       if (!mounted) {
         await video.dispose();
         return;
       }
-      final resume = widget.item.progress ?? 0;
-      if (resume > 0) {
-        await video.seekTo(Duration(milliseconds: (resume * 1000).round()));
-      }
+      final resume = at ??
+          Duration(milliseconds: ((widget.item.progress ?? 0) * 1000).round());
+      if (resume > Duration.zero) await video.seekTo(resume);
       video.addListener(_onTick);
       await video.setVolume(_muted ? 0 : _volume);
+      if (_speed != 1) await video.setPlaybackSpeed(_speed);
       setState(() {
         _video = video;
         _converting = false;
         _status = null;
       });
       // Browsers may refuse to autoplay; the play button still works.
-      if (widget.autoPlay) await video.play();
+      if (play ?? widget.autoPlay) await video.play();
       await _loadChapters();
     } catch (e) {
       if (mounted) {
@@ -127,9 +141,48 @@ class MediaPaneState extends State<MediaPane> {
     }
   }
 
-  /// Old formats (AVI, DVD…) are converted by the server on first use.
-  Future<void> _waitUntilPlayable() async {
+  /// The video from the server, in the size the user chose.
+  Future<VideoPlayerController> _stream() async {
     final info = await widget.api.call('GET', _itemPath) as Map;
+    // Older servers don't say, and only have the original.
+    _qualities = Map<String, String>.from(info['qualities'] as Map? ?? {});
+    final id = widget.item.id;
+    switch (_qualities[_quality]) {
+      case 'file':
+        return VideoPlayerController.networkUrl(
+            widget.api.fileUri(id, quality: _quality));
+      case 'live' when canPlayHls:
+        return VideoPlayerController.networkUrl(
+            widget.api.streamUri(id, _quality),
+            formatHint: VideoFormat.hls);
+      case 'live':
+        // This browser needs the whole file: have it ready for next time.
+        widget.api
+            .call('POST', '$_itemPath/prepare?quality=$_quality')
+            .ignore();
+        _flash('Original quality: the ${_quality}p copy is being made');
+    }
+    await _waitUntilPlayable(info);
+    return VideoPlayerController.networkUrl(widget.api.fileUri(id));
+  }
+
+  Future<void> _setQuality(String quality) async {
+    if (quality == _quality && _video != null) return;
+    await widget.api.prefs.setString('stream_quality', quality);
+    if (!mounted) return;
+    final old = _video;
+    old?.removeListener(_onTick);
+    setState(() {
+      _video = null;
+      _status = null;
+    });
+    final value = old?.value;
+    await old?.dispose();
+    if (mounted) await _open(at: value?.position, play: value?.isPlaying);
+  }
+
+  /// Old formats (AVI, DVD…) are converted by the server on first use.
+  Future<void> _waitUntilPlayable(Map info) async {
     var status = info['status'] as Map;
     while (mounted && status['state'] != 'ready') {
       setState(() {
@@ -175,6 +228,9 @@ class MediaPaneState extends State<MediaPane> {
       widget.onFinished();
     }
   }
+
+  static String _qualityName(String quality) =>
+      quality == 'original' ? 'Original' : '${quality}p';
 
   void togglePlay() {
     final video = _video;
@@ -445,6 +501,12 @@ class MediaPaneState extends State<MediaPane> {
                 padding: const EdgeInsets.all(16),
                 child: Text(_status!, textAlign: TextAlign.center),
               ),
+            if (_status != null &&
+                !_converting &&
+                _qualities.containsKey(_quality))
+              FilledButton(
+                  onPressed: () => _setQuality('original'),
+                  child: const Text('Play the original')),
           ],
         ),
       );
@@ -586,6 +648,19 @@ class MediaPaneState extends State<MediaPane> {
                       padding: const EdgeInsets.all(8),
                       child: Text('$_speed×')),
                 ),
+                if (_qualities.isNotEmpty)
+                  PopupMenuButton<String>(
+                    tooltip: 'Quality',
+                    initialValue: _quality,
+                    onSelected: _setQuality,
+                    itemBuilder: (_) => [
+                      for (final q in ['original', ..._qualities.keys])
+                        PopupMenuItem(value: q, child: Text(_qualityName(q))),
+                    ],
+                    child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Text(_qualityName(_quality))),
+                  ),
                 action(
                     Icons.repeat,
                     _loopStart == null

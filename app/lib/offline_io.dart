@@ -203,6 +203,16 @@ class Offline {
     }
   }
 
+  bool get canWaitForWifi => _fetcher.canWaitForWifi;
+
+  /// Downloads wait until the device is on Wi-Fi.
+  bool get wifiOnly => api.prefs.getBool('wifi_only') ?? false;
+
+  Future<void> setWifiOnly(bool on) async {
+    await _fetcher.setWifiOnly(on);
+    await api.prefs.setBool('wifi_only', on);
+  }
+
   static const _storageKey = 'offline_storage';
 
   /// Whether downloads go to the 'internal' storage (the default) or to
@@ -342,6 +352,10 @@ class Offline {
         final size = item.size ?? 1;
         got += size * (percents[item.id] ?? 0);
         total += size;
+      }
+      if (got == 0 && canWaitForWifi && wifiOnly) {
+        onStatus('Waiting to start (Wi-Fi only)…');
+        return;
       }
       onStatus('Downloading $done/${wanted.length}… ${got ~/ (total == 0 ? 1 : total)}%');
     }

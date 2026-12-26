@@ -12,7 +12,7 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from . import __version__, auth, covers, media, score
+from . import __version__, auth, covers, media, score, stream
 from .config import Config
 from .db import Database
 from .library import LibraryUnavailable, rescan
@@ -34,12 +34,14 @@ def create_app(config: Config) -> Flask:
     db = Database(config.data / "fretshelf.db")
     converter = media.Converter(config.cache)
     scores = score.Scores(config.cache)
+    streams = stream.Streams(config.cache)
     scan_lock = threading.Lock()
     failures: dict[str, list[float]] = {}
     probes: dict[tuple, dict] = {}
     app.extensions["fretshelf_db"] = db
     app.extensions["fretshelf_converter"] = converter
     app.extensions["fretshelf_scores"] = scores
+    app.extensions["fretshelf_streams"] = streams
     missing_for_scores = score.missing_tools()
     if missing_for_scores:
         log.info("Reading sheet music is off: not installed: %s", ", ".join(missing_for_scores))
@@ -378,7 +380,59 @@ def create_app(config: Config) -> Flask:
             "SELECT id, start, title FROM bookmarks WHERE user_id = ? AND item_id = ? ORDER BY start",
             g.user["id"], item_id,
         )
-        return jsonify(mode=mode, status=status, chapters=chapters, bookmarks=bookmarks)
+        return jsonify(mode=mode, status=status, chapters=chapters, bookmarks=bookmarks,
+                       qualities=stream_qualities(item, path, mode))
+
+    def stream_qualities(item, path, mode) -> dict[str, str]:
+        """How each smaller size of a video would be sent: 'file' (already
+        converted), 'live' (converted while it plays) or 'original' (which is
+        no bigger)."""
+        if item["kind"] != "video":
+            return {}
+        info = probe_cached(path)
+        if not stream.video_duration(info):
+            return {}  # a playlist needs to know the length
+        found = {}
+        for quality in media.QUALITIES:
+            if mode == "direct" and not stream.is_smaller(info, quality):
+                found[quality] = "original"
+            elif converter.target(f"{item['id']}-{quality}").exists():
+                found[quality] = "file"
+            else:
+                found[quality] = "live"
+        return found
+
+    def stream_source(item_id, quality) -> tuple[Path, float]:
+        item, path = find_item(item_id)
+        if quality not in media.QUALITIES or item["kind"] != "video":
+            abort(404, "No such quality for this file")
+        duration = stream.video_duration(probe_cached(path))
+        if not duration:
+            abort(409, "This file cannot be streamed in a smaller size")
+        return path, duration
+
+    @app.get("/api/items/<item_id>/stream/<quality>/index.m3u8")
+    @logged_in()
+    def stream_playlist(item_id, quality):
+        _, duration = stream_source(item_id, quality)
+        return app.response_class(stream.playlist(duration, token_from_request()),
+                                  mimetype="application/vnd.apple.mpegurl",
+                                  headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/items/<item_id>/stream/<quality>/<int:number>.ts")
+    @logged_in()
+    def stream_piece(item_id, quality, number):
+        path, duration = stream_source(item_id, quality)
+        if number >= stream.piece_count(duration):
+            abort(404, "The video is shorter than that")
+        try:
+            piece = streams.piece(f"{item_id}-{quality}", path, quality, duration, number, g.user["id"])
+        except (OSError, RuntimeError) as error:
+            log.error("Streaming failed: %s: %s", path, error)
+            abort(500, "The video could not be converted")
+        if not piece:
+            abort(503, "The server is still converting this part")
+        return send_file(piece.resolve(), mimetype="video/mp2t", max_age=3600)
 
     @app.post("/api/items/<item_id>/prepare")
     @logged_in()
@@ -412,12 +466,14 @@ def create_app(config: Config) -> Flask:
         """What converted videos take on disk; or delete them all."""
         if request.method == "DELETE":
             removed, freed = converter.clean()
-            more, more_freed = scores.clean()
-            removed, freed = removed + more, freed + more_freed
+            for other in (scores, streams):
+                more, more_freed = other.clean()
+                removed, freed = removed + more, freed + more_freed
             log.info("%s cleared the cache: %d files, %.0f MB", g.user["username"], removed, freed / 1e6)
         files, size = converter.usage()
-        more, more_size = scores.usage()
-        files, size = files + more, size + more_size
+        for other in (scores, streams):
+            more, more_size = other.usage()
+            files, size = files + more, size + more_size
         return jsonify(files=files, size=size, days=config.cache_days)
 
     # ── sheet music → MusicXML, pictures and sound ─────────────────────────
