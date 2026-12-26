@@ -5,24 +5,33 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../score.dart';
+import '../score_watch.dart';
 
 /// Lists what has been read from this file, and reads more. Closes with the
 /// one to show, if any.
 Future<ScoreEntry?> showScoreSheet(BuildContext context,
-    {required Api api, required String itemId, required int page}) {
+    {required Api api,
+    required String itemId,
+    required String title,
+    required int page}) {
   return showModalBottomSheet<ScoreEntry>(
     context: context,
     isScrollControlled: true,
-    builder: (_) => _ScoreSheet(api: api, itemId: itemId, page: page),
+    builder: (_) =>
+        _ScoreSheet(api: api, itemId: itemId, title: title, page: page),
   );
 }
 
 class _ScoreSheet extends StatefulWidget {
   const _ScoreSheet(
-      {required this.api, required this.itemId, required this.page});
+      {required this.api,
+      required this.itemId,
+      required this.title,
+      required this.page});
 
   final Api api;
   final String itemId;
+  final String title;
   final int page;
 
   @override
@@ -52,18 +61,28 @@ class _ScoreSheetState extends State<_ScoreSheet> {
     try {
       final data = await (change ?? widget.api.call('GET', _path));
       final info = ScoreInfo.fromJson(data as Map<String, dynamic>);
+      // Closed while asking: still follow what was just started.
+      if (!mounted && !info.entries.any((e) => e.busy)) return;
+      ScoreWatch(widget.api).seen(widget.itemId, widget.title, info.entries);
       if (!mounted) return;
       setState(() {
         _info = info;
         _error = null;
       });
-      _poll?.cancel();
-      // Reading takes a while: keep looking until it is done.
-      if (info.entries.any((e) => e.busy)) {
-        _poll = Timer(const Duration(seconds: 3), _refresh);
-      }
+      _lookAgain();
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (!mounted) return;
+      setState(() => _error = '$e');
+      // A lost connection comes back. A refused change has to stay readable.
+      if (change == null) _lookAgain();
+    }
+  }
+
+  /// Reading takes a while: keep looking until it is done.
+  void _lookAgain() {
+    _poll?.cancel();
+    if (_info?.entries.any((e) => e.busy) ?? false) {
+      _poll = Timer(const Duration(seconds: 3), _refresh);
     }
   }
 
@@ -142,6 +161,14 @@ class _ScoreSheetState extends State<_ScoreSheet> {
                 subtitle: Text('It needs the homr add-on installed.')),
           if (info != null && info.available) ...[
             for (final e in info.entries) _entry(e),
+            if (info.entries.any((e) => e.busy))
+              const ListTile(
+                leading: Icon(Icons.info_outline),
+                title: Text('You can leave this page or close the app'),
+                subtitle: Text('Your server carries on by itself. The music '
+                    'will be in this list, and the app tells you when it is '
+                    'ready, or the next time you open it.'),
+              ),
             const Divider(),
             ListTile(
               leading: const Icon(Icons.music_note),

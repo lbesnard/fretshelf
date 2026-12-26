@@ -45,6 +45,8 @@ def create_app(config: Config) -> Flask:
     missing_for_scores = score.missing_tools()
     if missing_for_scores:
         log.info("Reading sheet music is off: not installed: %s", ", ".join(missing_for_scores))
+    else:
+        scores.resume()
 
     def body() -> dict:
         data = request.get_json(silent=True)

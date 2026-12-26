@@ -1,4 +1,6 @@
+import json
 import shutil
+import threading
 import time
 
 import pytest
@@ -203,3 +205,60 @@ def test_audio_is_made_for_an_instrument(tmp_path):
     score.build_layout(xml, tmp_path)
     score.make_audio(tmp_path / "score.mid", "nylon", tmp_path / "nylon.m4a")
     assert (tmp_path / "nylon.m4a").stat().st_size > 2000
+
+
+def test_reading_carries_on_after_a_restart(tmp_path, reading, monkeypatch):
+    source = tmp_path / "scan.png"
+    source.touch()
+    quick = score.run_homr
+    stuck, stop = threading.Event(), threading.Event()
+
+    def slow_homr(images, folder):
+        stuck.set()
+        stop.wait(10)
+        raise RuntimeError("the server stopped")
+    monkeypatch.setattr(score, "run_homr", slow_homr)
+    before = score.Scores(tmp_path)
+    before.request("a-1-1", source, "image", 1, 1)
+    before.request("b-1-1", source, "image", 1, 1)
+    assert stuck.wait(5)
+    saved = (tmp_path / "scores" / "queue.json").read_text()
+    stop.set()
+    settle(before, "b-1-1", "failed")
+
+    # The new server only has what was on disk.
+    (tmp_path / "scores" / "queue.json").write_text(saved)
+    monkeypatch.setattr(score, "run_homr", quick)
+    after = score.Scores(tmp_path)
+    assert after.resume() == 2
+    settle(after, "a-1-1", "ready")
+    settle(after, "b-1-1", "ready")
+    assert score.Scores(tmp_path).resume() == 0
+
+
+def test_music_that_keeps_stopping_the_server_is_given_up(tmp_path, reading):
+    (tmp_path / "scores").mkdir()
+    queue = tmp_path / "scores" / "queue.json"
+    queue.write_text(json.dumps({"a-1-1": {"source": "x.png", "kind": "image", "first": 1,
+                                           "last": 1, "tries": score.MAX_TRIES}}))
+    scores = score.Scores(tmp_path)
+    assert scores.resume() == 0
+    assert scores.status("a-1-1")["state"] == "failed"
+    assert not queue.exists()
+
+
+@pytest.mark.parametrize("text", ["", "[]", '{"a-1-1": {}}', '{"a-1-1": 3}'])
+def test_a_damaged_queue_does_not_stop_the_server(tmp_path, text):
+    (tmp_path / "scores").mkdir()
+    (tmp_path / "scores" / "queue.json").write_text(text)
+    assert score.Scores(tmp_path).resume() == 0
+
+
+def settle(scores, key, state):
+    for _ in range(100):
+        with scores._lock:
+            found = scores._state.get(key, {}).get("state")
+        if found == state:
+            return
+        time.sleep(0.05)
+    raise AssertionError(found)

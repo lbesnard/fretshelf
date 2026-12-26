@@ -39,6 +39,7 @@ SOUNDFONTS = (
 )
 MAX_PAGES = 8  # one tune; a whole book would take hours
 OMR_TIMEOUT = 40 * 60
+MAX_TRIES = 3  # reading a page may be what stops the server: don't repeat it forever
 
 
 def missing_tools() -> list[str]:
@@ -307,6 +308,8 @@ class Scores:
         self._state: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
+        # What is still to be read, kept on disk so a restart does not lose it.
+        self._pending: dict[str, dict] = {}
         self._audio = threading.Lock()  # one audio render at a time; they are quick
 
     @staticmethod
@@ -356,12 +359,61 @@ class Scores:
         with self._lock:
             if self._state.get(key, {}).get("state") not in ("queued", "running") \
                     and not self.musicxml(key).exists():
-                self._state[key] = {"state": "queued"}
-                self._jobs.put((key, source, kind, first, last))
-                if self._worker is None:
-                    self._worker = threading.Thread(target=self._run, daemon=True)
-                    self._worker.start()
+                self._add(key, {"source": str(source), "kind": kind,
+                                "first": first, "last": last, "tries": 0})
+                self._save_pending()
         return self.status(key)
+
+    def _add(self, key: str, job: dict) -> None:
+        """Queues a job and makes sure someone does it. Call with the lock held."""
+        self._state[key] = {"state": "queued"}
+        self._pending[key] = job
+        self._jobs.put((key, Path(job["source"]), job["kind"], job["first"], job["last"]))
+        if self._worker is None:
+            self._worker = threading.Thread(target=self._run, daemon=True)
+            self._worker.start()
+
+    def _save_pending(self) -> None:
+        """Call with the lock held."""
+        path = self.root / "queue.json"
+        try:
+            if not self._pending:
+                path.unlink(missing_ok=True)
+                return
+            self.root.mkdir(parents=True, exist_ok=True)
+            partial = path.with_suffix(".part")
+            partial.write_text(json.dumps(self._pending))
+            partial.replace(path)
+        except OSError as error:  # only a restart would miss it
+            log.warning("Could not save the list of music to read: %s", error)
+
+    def resume(self) -> int:
+        """Carries on with what was being read when the server stopped."""
+        try:
+            saved = json.loads((self.root / "queue.json").read_text())
+            jobs = [(key, {"source": str(job["source"]), "kind": str(job["kind"]),
+                           "first": int(job["first"]), "last": int(job["last"]),
+                           "tries": int(job["tries"])}) for key, job in saved.items()]
+        except FileNotFoundError:
+            return 0
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            log.warning("Could not read the list of music to read: %s", error)
+            return 0
+        resumed = 0
+        with self._lock:
+            for key, job in jobs:
+                if key in self._pending or self.musicxml(key).exists():
+                    continue
+                if job["tries"] >= MAX_TRIES:
+                    self._state[key] = {"state": "failed",
+                                        "error": "The server stopped each time it read this"}
+                    continue
+                self._add(key, job)
+                resumed += 1
+            self._save_pending()
+        if resumed:
+            log.info("Carrying on reading music: %d to do", resumed)
+        return resumed
 
     def discard(self, key: str) -> bool:
         with self._lock:
@@ -424,14 +476,22 @@ class Scores:
         self.touch(key)
         return target
 
-    def _set(self, key, **state):
+    def _start(self, key: str) -> None:
+        with self._lock:
+            self._state[key] = {"state": "running"}
+            self._pending[key]["tries"] += 1
+            self._save_pending()
+
+    def _finish(self, key: str, **state) -> None:
         with self._lock:
             self._state[key] = state
+            self._pending.pop(key, None)
+            self._save_pending()
 
     def _run(self):
         while True:
             key, source, kind, first, last = self._jobs.get()
-            self._set(key, state="running")
+            self._start(key)
             started = time.monotonic()
             log.info("Reading the music on pages %d-%d: %s", first, last, source)
             try:
@@ -443,8 +503,8 @@ class Scores:
                     tree.write(partial, encoding="utf-8", xml_declaration=True)
                     (folder / "meta.json").write_text(json.dumps(found))
                     partial.replace(self.musicxml(key))
-                self._set(key, state="ready")
+                self._finish(key, state="ready")
                 log.info("Read the music in %.0f s: %s", time.monotonic() - started, source)
             except Exception as error:  # report to the user, keep the worker alive
                 log.error("Could not read the music: %s: %s", source, error)
-                self._set(key, state="failed", error=str(error)[:300])
+                self._finish(key, state="failed", error=str(error)[:300])

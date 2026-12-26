@@ -121,7 +121,10 @@ class DocumentPaneState extends State<DocumentPane>
 
   Future<void> _readMusic() async {
     final chosen = await showScoreSheet(context,
-        api: widget.api, itemId: widget.item.id, page: _page);
+        api: widget.api,
+        itemId: widget.item.id,
+        title: widget.lessonTitle,
+        page: _page);
     if (chosen != null && mounted) setState(() => _score = chosen);
   }
 
