@@ -76,6 +76,10 @@ you can then switch between the PDF and the music, play it with a moving
 cursor, set the tempo, pick a sound (nylon or steel guitar, electric, piano),
 tap a bar to start there, and download the MusicXML file.
 
+You can leave the page or close the app while it reads: the server carries on,
+also after a restart, and the app tells you when the music is ready (if it was
+closed, the next time you open it).
+
 It is a good guess, not a perfect one: always check it against the page.
 homr only reads standard notation, so **guitar tab** comes from the PDF
 itself: if the fret numbers are text in the PDF (as when it was exported from

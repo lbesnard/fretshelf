@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,7 @@ import '../metronome/controller.dart';
 import '../models.dart';
 import '../bookmark_sync.dart';
 import '../offline.dart';
+import '../score_watch.dart';
 import '../sync_queue.dart';
 import '../tree.dart';
 import '../tuner/controller.dart';
@@ -59,8 +61,33 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void initState() {
     super.initState();
     _downloads.addListener(_redraw);
-    _lifecycle = AppLifecycleListener(onResume: _offerReady);
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        _offerReady();
+        _watchScores();
+      },
+      onHide: () => _scoreTimer?.cancel(),
+    );
+    _watchScores();
     _load();
+  }
+
+  // Here because this screen stays open under the lessons.
+  Timer? _scoreTimer;
+
+  /// Says when sheet music is ready, now and while the app is in view.
+  void _watchScores() {
+    _scoreTimer?.cancel();
+    _scoreTimer =
+        Timer.periodic(const Duration(seconds: 10), (_) => _checkScores());
+    _checkScores();
+  }
+
+  Future<void> _checkScores() async {
+    for (final text in await ScoreWatch(widget.api).check()) {
+      messengerKey.currentState?.showSnackBar(SnackBar(
+          content: Text(text), duration: const Duration(seconds: 8)));
+    }
   }
 
   Future<void> _offerReady() async {
@@ -84,6 +111,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   void dispose() {
     _downloads.removeListener(_redraw);
     _lifecycle.dispose();
+    _scoreTimer?.cancel();
     _tools.dispose();
     if (!_inLesson) _disposeTools();
     super.dispose();
