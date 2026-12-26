@@ -35,7 +35,14 @@ docker compose exec fretshelf fretshelf user alice
 
 ## Android
 
-Install the APK from the Releases page, enter your server address and log in.
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.github.lbesnard.fretshelf%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Flbesnard%2Ffretshelf%22%2C%22author%22%3A%22lbesnard%22%2C%22name%22%3A%22FretShelf%22%7D"><img src="docs/badge_obtainium.png" height="48" alt="Get it on Obtainium"></a>
+
+Tap the badge on your phone to add FretShelf to
+[Obtainium](https://github.com/ImranR98/Obtainium), which installs the APK and
+tells you about new releases. Or install the APK from the
+[Releases page](https://github.com/lbesnard/fretshelf/releases/latest) yourself.
+
+Then enter your server address and log in.
 A domain such as `guitar.example.com` uses https; an IP such as
 `192.168.1.10:8085` uses plain http. The web app needs no address. Tap the download icon on a lesson to keep
 it offline: all of it, or only the files and folders you pick (the PDF without
