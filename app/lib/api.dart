@@ -80,6 +80,11 @@ class Api extends ChangeNotifier {
         if (quality != null) 'quality': quality,
       });
 
+  /// A smaller copy of a video that the server makes while it plays.
+  Uri streamUri(String itemId, String quality) =>
+      _uri('/items/$itemId/stream/$quality/index.m3u8')
+          .replace(queryParameters: {'token': token ?? ''});
+
   /// A part of a file's sheet music: `musicxml`, `layout`, `page/1`, `audio`.
   Uri scoreUri(String itemId, String what,
           {required int from, required int to, Map<String, String>? extra}) =>

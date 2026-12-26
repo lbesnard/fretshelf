@@ -18,6 +18,12 @@ abstract class Fetcher {
   Future<bool> isActive(String id);
 
   Future<void> cancel(List<String> ids);
+
+  /// Whether downloads can be held until the device is on Wi-Fi.
+  bool get canWaitForWifi;
+
+  /// Also applies to downloads already started. Remembered by the system.
+  Future<void> setWifiOnly(bool on);
 }
 
 /// A plain download, which lives and dies with the app.
@@ -52,6 +58,12 @@ class HttpFetcher implements Fetcher {
 
   @override
   Future<void> cancel(List<String> ids) async {}
+
+  @override
+  bool get canWaitForWifi => false;
+
+  @override
+  Future<void> setWifiOnly(bool on) async {}
 }
 
 /// Hands the download to Android, so it carries on while the app is in the
@@ -133,5 +145,15 @@ class BackgroundFetcher implements Fetcher {
     if (ids.isEmpty) return;
     await _ready();
     await FileDownloader().cancelTasksWithIds(ids);
+  }
+
+  @override
+  bool get canWaitForWifi => true;
+
+  @override
+  Future<void> setWifiOnly(bool on) async {
+    await _ready();
+    await FileDownloader().requireWiFi(
+        on ? RequireWiFi.forAllTasks : RequireWiFi.asSetByTask);
   }
 }

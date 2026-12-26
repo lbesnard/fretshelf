@@ -90,6 +90,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() => _clearing = false);
   }
 
+  Future<void> _setWifiOnly(bool on) async {
+    try {
+      await widget.offline.setWifiOnly(on);
+    } catch (e) {
+      messengerKey.currentState
+          ?.showSnackBar(SnackBar(content: Text('Could not change it: $e')));
+    }
+    if (mounted) setState(() {});
+  }
+
   Future<void> _findExternal() async {
     final dir = await widget.offline.externalRoot();
     if (!mounted) return;
@@ -174,6 +184,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Text('Files on external storage are removed when the app '
                 'is uninstalled, like those on internal storage.'),
           ),
+          if (widget.offline.canWaitForWifi) ...[
+            const Divider(),
+            SwitchListTile(
+              value: widget.offline.wifiOnly,
+              onChanged: _setWifiOnly,
+              title: const Text('Download on Wi-Fi only'),
+              subtitle: const Text('Downloads wait until you are on Wi-Fi. '
+                  'Playing without downloading still uses mobile data.'),
+            ),
+          ],
           if (_admin != null) ...[
             const Divider(),
             ListTile(

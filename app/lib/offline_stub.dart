@@ -19,6 +19,10 @@ class Offline {
   Future<List<ReadyDownload>> readyDownloads() async => const [];
   Future<void> declineReady(ReadyDownload ready) async {}
 
+  bool get canWaitForWifi => false;
+  bool get wifiOnly => false;
+  Future<void> setWifiOnly(bool on) async {}
+
   String get storage => 'internal';
   Future<Object?> externalRoot() async => null;
 

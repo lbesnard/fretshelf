@@ -417,7 +417,9 @@ class Scores:
 
     def discard(self, key: str) -> bool:
         with self._lock:
-            if self._state.get(key, {}).get("state") in ("queued", "running"):
+            # Written but not yet marked as ready counts as ready, as in status().
+            if self._state.get(key, {}).get("state") in ("queued", "running") \
+                    and not self.musicxml(key).exists():
                 return False
             self._state.pop(key, None)
         shutil.rmtree(self.folder(key), ignore_errors=True)
